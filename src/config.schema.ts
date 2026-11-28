@@ -19,6 +19,12 @@ export const GoogleSheetsSchema = z.object({
   }),
   sheetId: z.string().min(1, { error: "Google Sheet ID is required" }),
   worksheetName: z.string().min(1, { error: "Worksheet name is required" }),
+  /**
+   * Optional worksheet that holds the current pending (not yet processed)
+   * transactions. It is fully rewritten on every run. When unset, pending
+   * transactions are not saved to Google Sheets.
+   */
+  pendingWorksheetName: z.string().min(1).optional(),
 });
 
 export const YnabSchema = z.object({

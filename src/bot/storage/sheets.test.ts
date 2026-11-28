@@ -7,6 +7,7 @@ import { mock, mockClear } from "jest-mock-extended";
 import { config, transactionRow } from "../../utils/tests.js";
 import type { MoneymanConfig } from "../../config.js";
 import { getSkippedCount } from "../saveStats.js";
+import { TransactionStatuses } from "israeli-bank-scrapers/lib/transactions.js";
 
 jest.mock("../../config.js", () => ({ systemName: "moneyman" }));
 
@@ -14,9 +15,12 @@ jest.mock("../../config.js", () => ({ systemName: "moneyman" }));
 const mockSheet = mock<GoogleSpreadsheetWorksheet>({
   headerValues: ["date", "amount", "description", "hash"],
 });
-const mockDoc = mock<GoogleSpreadsheet>({
-  sheetsByTitle: { _moneyman: mockSheet },
-});
+const sheetsByTitle: Record<string, GoogleSpreadsheetWorksheet> = {
+  _moneyman: mockSheet,
+};
+const mockDoc = mock<GoogleSpreadsheet>();
+// A plain object (not a deep mock) so missing worksheets read as undefined.
+Object.defineProperty(mockDoc, "sheetsByTitle", { get: () => sheetsByTitle });
 
 // Mock the google-spreadsheet module
 jest.mock("google-spreadsheet", () => ({
@@ -30,6 +34,9 @@ jest.mock("../notifier.js", () => ({
 }));
 
 jest.mock("../transactionTableRow.js", () => ({
+  ...jest.requireActual<typeof import("../transactionTableRow.js")>(
+    "../transactionTableRow.js",
+  ),
   tableRow: jest.fn(
     jest.requireActual<typeof import("../transactionTableRow.js")>(
       "../transactionTableRow.js",
@@ -199,6 +206,91 @@ describe("GoogleSheetsStorage", () => {
       ).rejects.toThrow(errorMessage);
 
       expect(mockSheet.getCellsInRange).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("pending worksheet", () => {
+    const pendingSheet = mock<GoogleSpreadsheetWorksheet>();
+    const completed = transactionRow({ hash: "c", uniqueId: "c-id" });
+    const pending = transactionRow({
+      hash: "p",
+      uniqueId: "p-id",
+      status: TransactionStatuses.Pending,
+      chargedAmount: 0,
+      originalAmount: -42,
+    });
+
+    beforeEach(() => {
+      mockClear(pendingSheet);
+      mockClear(mockSheet);
+      mockClear(mockDoc);
+      mockSheet.getCellsInRange.mockResolvedValue([[]]);
+      mockSheet.addRows.mockResolvedValue([]);
+      pendingSheet.addRows.mockResolvedValue([]);
+      sheetsByTitle._pending = pendingSheet;
+      mockConfig.storage.googleSheets!.pendingWorksheetName = "_pending";
+    });
+
+    afterEach(() => {
+      delete sheetsByTitle._pending;
+    });
+
+    it("is not supported unless configured", () => {
+      delete mockConfig.storage.googleSheets!.pendingWorksheetName;
+      expect(storage.supportsPendingTransactions).toBe(false);
+    });
+
+    it("keeps pending out of the main sheet and snapshots it separately", async () => {
+      expect(storage.supportsPendingTransactions).toBe(true);
+
+      const stats = await storage.saveTransactions(
+        [completed, pending],
+        async () => {},
+      );
+
+      expect(mockSheet.addRows.mock.calls[0][0]).toHaveLength(1);
+      expect(mockSheet.addRows.mock.calls[0][0][0]).toMatchObject({
+        hash: "c-id",
+      });
+      expect(pendingSheet.clearRows).toHaveBeenCalledTimes(1);
+      expect(pendingSheet.addRows.mock.calls[0][0]).toEqual([
+        expect.objectContaining({
+          hash: "p-id",
+          amount: -42,
+          status: TransactionStatuses.Pending,
+        }),
+      ]);
+      expect(stats).toMatchObject({ total: 2, added: 1, pending: 1 });
+      expect(stats.added + getSkippedCount(stats)).toBe(stats.total);
+    });
+
+    it("clears stale pending rows when nothing is pending", async () => {
+      await storage.saveTransactions([completed], async () => {});
+
+      expect(pendingSheet.clearRows).toHaveBeenCalledTimes(1);
+      expect(pendingSheet.addRows).not.toHaveBeenCalled();
+    });
+
+    it("keeps the previous snapshot when a scrape failed", async () => {
+      await storage.saveTransactions([completed], async () => {}, {
+        accountResults: [{ companyId: "max", success: false }],
+      });
+
+      expect(mockSheet.addRows).toHaveBeenCalledTimes(1);
+      expect(pendingSheet.clearRows).not.toHaveBeenCalled();
+      expect(pendingSheet.addRows).not.toHaveBeenCalled();
+    });
+
+    it("creates the pending sheet when it does not exist", async () => {
+      delete sheetsByTitle._pending;
+      mockDoc.addSheet.mockResolvedValue(pendingSheet);
+
+      await storage.saveTransactions([pending], async () => {});
+
+      expect(mockDoc.addSheet).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "_pending" }),
+      );
+      expect(pendingSheet.addRows).toHaveBeenCalledTimes(1);
     });
   });
 

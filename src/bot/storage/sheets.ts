@@ -5,14 +5,26 @@ import {
   GoogleSpreadsheetWorksheet,
 } from "google-spreadsheet";
 import { JWT } from "google-auth-library";
-import type { TransactionRow, TransactionStorage } from "../../types.js";
+import { TransactionStatuses } from "israeli-bank-scrapers/lib/transactions.js";
+import type {
+  SaveContext,
+  TransactionRow,
+  TransactionStorage,
+} from "../../types.js";
 import { sendError } from "../notifier.js";
 import { sendDeprecationMessage } from "../deprecationManager.js";
 import { createSaveStats } from "../saveStats.js";
-import { tableRow } from "../transactionTableRow.js";
+import { tableRow, TableHeaders } from "../transactionTableRow.js";
 import type { MoneymanConfig } from "../../config.js";
 
 const logger = createLogger("GoogleSheetsStorage");
+
+const PendingHeaders = [
+  ...TableHeaders.filter((h) => h !== "raw"),
+  "status",
+  "originalAmount",
+  "originalCurrency",
+];
 
 export class GoogleSheetsStorage implements TransactionStorage {
   private worksheetName: string;
@@ -25,11 +37,27 @@ export class GoogleSheetsStorage implements TransactionStorage {
     return Boolean(this.config.storage.googleSheets);
   }
 
+  /**
+   * Pending transactions are only passed in when a pending worksheet is
+   * configured. They never go into the main worksheet.
+   */
+  get supportsPendingTransactions() {
+    return Boolean(this.config.storage.googleSheets?.pendingWorksheetName);
+  }
+
   async saveTransactions(
-    txns: Array<TransactionRow>,
+    allTxns: Array<TransactionRow>,
     onProgress: (status: string) => Promise<void>,
+    context?: SaveContext,
   ) {
     const [doc] = await Promise.all([this.getDoc(), onProgress("Getting doc")]);
+
+    const pendingTxns = allTxns.filter(
+      (tx) => tx.status === TransactionStatuses.Pending,
+    );
+    const txns = allTxns.filter(
+      (tx) => tx.status !== TransactionStatuses.Pending,
+    );
 
     await onProgress(`Getting sheet ${this.worksheetName}`);
     const sheet = doc.sheetsByTitle[this.worksheetName];
@@ -50,11 +78,16 @@ export class GoogleSheetsStorage implements TransactionStorage {
 
     const existingHashes = await this.loadHashes(sheet, onProgress);
 
-    const stats = createSaveStats("Google Sheets", this.worksheetName, txns, {
-      highlightedTransactions: {
-        Added: [] as Array<TransactionRow>,
+    const stats = createSaveStats(
+      "Google Sheets",
+      this.worksheetName,
+      allTxns,
+      {
+        highlightedTransactions: {
+          Added: [] as Array<TransactionRow>,
+        },
       },
-    });
+    );
 
     const newTxns = txns.filter((tx) => {
       if (this.config.options.scraping.transactionHashType === "moneyman") {
@@ -125,7 +158,84 @@ export class GoogleSheetsStorage implements TransactionStorage {
       }
     }
 
+    const pendingWorksheetName =
+      this.config.storage.googleSheets?.pendingWorksheetName;
+    if (pendingWorksheetName) {
+      await this.savePendingTransactions(
+        doc,
+        pendingWorksheetName,
+        pendingTxns,
+        hasRawColumn,
+        onProgress,
+        context,
+      );
+    }
+
     return stats;
+  }
+
+  /**
+   * Replace the contents of the pending worksheet with the current pending
+   * transactions. Pending rows change hash once processed, so this sheet is a
+   * snapshot rather than an append-only log.
+   */
+  private async savePendingTransactions(
+    doc: GoogleSpreadsheet,
+    worksheetName: string,
+    pendingTxns: Array<TransactionRow>,
+    includeRaw: boolean,
+    onProgress: (status: string) => Promise<void>,
+    context?: SaveContext,
+  ) {
+    const failed = context?.accountResults?.filter((r) => !r.success) ?? [];
+    if (failed.length > 0) {
+      // A failed scrape returns no pending transactions for that account;
+      // keep the previous snapshot rather than wiping it.
+      await onProgress(
+        `Skipping ${worksheetName}: ${failed.length} account(s) failed to scrape`,
+      );
+      return;
+    }
+
+    const headers = [...PendingHeaders, ...(includeRaw ? ["raw"] : [])];
+    let sheet = doc.sheetsByTitle[worksheetName];
+    if (!sheet) {
+      await onProgress(`Creating sheet ${worksheetName}`);
+      sheet = await doc.addSheet({
+        title: worksheetName,
+        headerValues: headers,
+      });
+    } else {
+      await sheet.clearRows();
+      await sheet.setHeaderRow(headers);
+    }
+
+    if (pendingTxns.length === 0) {
+      await onProgress(`No pending transactions for ${worksheetName}`);
+      return;
+    }
+
+    await onProgress(
+      `Saving ${pendingTxns.length} pending rows to ${worksheetName}`,
+    );
+    await sheet.addRows(
+      pendingTxns.map((tx) => {
+        const row = tableRow(
+          tx,
+          includeRaw,
+          this.config.options.scraping.transactionHashType,
+        );
+        // Pending transactions often have no charged amount yet.
+        const amount = tx.chargedAmount || tx.originalAmount;
+        return {
+          ...row,
+          amount: amount ?? "",
+          status: tx.status,
+          originalAmount: tx.originalAmount ?? "",
+          originalCurrency: tx.originalCurrency ?? "",
+        };
+      }),
+    );
   }
 
   private async getDoc() {

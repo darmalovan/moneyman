@@ -31,6 +31,31 @@ storage: {
      * @default "_moneyman"
      */
     worksheetName: string;
+    /**
+     * Optional. The name of a sheet that holds the current pending
+     * (authorized but not yet processed) transactions.
+     * When unset, pending transactions are not saved.
+     */
+    pendingWorksheetName?: string;
   };
 };
 ```
+
+## Pending transactions
+
+The main worksheet only ever receives completed transactions, and it is
+append-only. A pending transaction's hash changes once the card company
+processes it, so appending pending rows there would count them twice.
+
+Set `pendingWorksheetName` to also keep a snapshot of what is pending right
+now. On every run that sheet is cleared and rewritten with the current pending
+transactions, so it never holds stale rows. It is created automatically with
+the main headers plus `status`, `originalAmount` and `originalCurrency`. For
+pending rows, `amount` falls back to `originalAmount` when the charged amount
+is not known yet.
+
+If any account fails to scrape, the pending sheet is left untouched for that
+run, so a temporary failure does not wipe the last good snapshot.
+
+To get an up-to-date total, add the pending sheet's `amount` column to the
+completed rows in the main sheet.

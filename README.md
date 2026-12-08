@@ -155,16 +155,17 @@ accounts: Array<{
 
 #### Other configurations
 
-| env variable name        | default               | description                                                                                              |
-| ------------------------ | --------------------- | -------------------------------------------------------------------------------------------------------- |
-| `TZ`                     | `'Asia/Jerusalem'`    | A timezone for the process - used for the formatting of the timestamp                                    |
-| `MONEYMAN_CONFIG`        |                       | The JSON configuration for the process                                                                   |
-| `MONEYMAN_CONFIG_PATH`   |                       | Path to a JSON/JSONC configuration file (used if `MONEYMAN_CONFIG` is not set)                           |
-| `MONEYMAN_CONFIG_SECRET` |                       | JSON/JSONC provider descriptor or a path to a descriptor file                                            |
-| `SEND_NEW_CONFIG_TO_TG`  | `"false"`             | Set to `"true"` to send the current configuration as `config.txt` via Telegram for debugging purposes    |
-| `MONEYMAN_LONG_RUNNING`  | `"false"`             | Set to `"true"` to keep running after the first scrape: runs on a schedule and accepts Telegram commands |
-| `MONEYMAN_UNSAFE_STDOUT` | `"false"`             | Set to `"true"` to allow sensitive data to be printed to stdout instead of a log file                    |
-| `MONEYMAN_LOG_FILE_PATH` | `"/tmp/moneyman.log"` | The file path where logs are stored when `MONEYMAN_UNSAFE_STDOUT` is set to `"false"`                    |
+| env variable name          | default               | description                                                                                                                |
+| -------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `TZ`                       | `'Asia/Jerusalem'`    | A timezone for the process - used for the formatting of the timestamp                                                      |
+| `MONEYMAN_CONFIG`          |                       | The JSON configuration for the process                                                                                     |
+| `MONEYMAN_CONFIG_PATH`     |                       | Path to a JSON/JSONC configuration file (used if `MONEYMAN_CONFIG` is not set)                                             |
+| `MONEYMAN_CONFIG_SECRET`   |                       | JSON/JSONC provider descriptor or a path to a descriptor file                                                              |
+| `SEND_NEW_CONFIG_TO_TG`    | `"false"`             | Set to `"true"` to send the current configuration as `config.txt` via Telegram for debugging purposes                      |
+| `MONEYMAN_LONG_RUNNING`    | `"false"`             | Set to `"true"` to keep running after the first scrape: runs on a schedule and accepts Telegram commands                   |
+| `MONEYMAN_UNSAFE_STDOUT`   | `"false"`             | Set to `"true"` to allow sensitive data to be printed to stdout instead of a log file                                      |
+| `MONEYMAN_LOG_FILE_PATH`   | `"/tmp/moneyman.log"` | The file path where logs are stored when `MONEYMAN_UNSAFE_STDOUT` is set to `"false"`                                      |
+| `MONEYMAN_SCREENSHOTS_DIR` | `""`                  | When set, failure screenshots are also copied to this directory before they are cleaned up, so they can be inspected later |
 
 ```typescript
 options: {
@@ -206,13 +207,13 @@ options: {
      */
     puppeteerExecutablePath?: string;
     /**
-    /**
      * A persistent Chrome profile directory. When set, all accounts share the
      * profile's default browser context, so cookies (such as a bank's
      * bot-manager trust cookies) survive between runs. Unset by default: each
      * account gets a fresh incognito context.
      */
     browserProfileDir?: string;
+    /**
      * Run without a browser window. Set false to enter bank SMS codes manually.
      * @default true
      */

@@ -4,7 +4,7 @@ import puppeteer, {
   type Browser,
   type BrowserContext,
   type LaunchOptions,
-} from "puppeteer";
+} from "puppeteer-extra";
 import { createLogger } from "../utils/logger.js";
 import {
   runInLoggerContext,
@@ -12,6 +12,10 @@ import {
 } from "../utils/asyncContext.js";
 import type { DomainTracker } from "../security/domains.js";
 import { solveTurnstile } from "./cloudflareSolver.js";
+
+// add stealth plugin and use defaults (all evasion techniques)
+import StealthPlugin from 'puppeteer-extra-plugin-stealth';
+puppeteer.use(StealthPlugin());
 
 export const browserArgs = [
   "--disable-dev-shm-usage",

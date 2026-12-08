@@ -1,6 +1,5 @@
 import * as actualApi from "@actual-app/api";
-import { ImportTransactionEntity } from "@actual-app/api/@types/loot-core/src/types/models/index.js";
-import hash from "hash-it";
+import { stableHash } from "./utils.js";
 import { TransactionStatuses } from "israeli-bank-scrapers/lib/transactions.js";
 import assert from "node:assert";
 import fs from "node:fs/promises";
@@ -9,13 +8,17 @@ import * as path from "path";
 import type { MoneymanConfig } from "../../config.js";
 import { TransactionRow, TransactionStorage } from "../../types.js";
 import { createLogger } from "../../utils/logger.js";
+import { formatUnknownError } from "../../utils/utils.js";
 import { createSaveStats, SaveStats } from "../saveStats.js";
 
 const logger = createLogger("ActualBudgetStorage");
+type ImportTransactionEntity = Parameters<
+  typeof actualApi.importTransactions
+>[1][number];
 
 export class ActualBudgetStorage implements TransactionStorage {
-  private bankToActualAccountMap: Map<string, string>;
-  private accountIdToNameMap: Map<string, string>;
+  private bankToActualAccountMap = new Map<string, string>();
+  private accountIdToNameMap = new Map<string, string>();
 
   constructor(private config: MoneymanConfig) {}
 
@@ -27,7 +30,7 @@ export class ActualBudgetStorage implements TransactionStorage {
     txns: Array<TransactionRow>,
     onProgress: (status: string) => Promise<void>,
   ): Promise<SaveStats> {
-    await Promise.all([onProgress("Initializing"), this.init()]);
+    await onProgress("Initializing");
 
     const stats = createSaveStats(
       "ActualBudgetStorage",
@@ -35,18 +38,15 @@ export class ActualBudgetStorage implements TransactionStorage {
       txns,
     );
 
+    let saveFailed = false;
     try {
+      await this.init();
       const transactionsByActualAccountId = new Map<
         string,
         ImportTransactionEntity[]
       >();
 
       for (let tx of txns) {
-        const isPending = tx.status === TransactionStatuses.Pending;
-        if (isPending) {
-          continue;
-        }
-
         const actualAccountId = this.bankToActualAccountMap.get(tx.account);
         if (!actualAccountId) {
           stats.otherSkipped++;
@@ -71,8 +71,14 @@ export class ActualBudgetStorage implements TransactionStorage {
           onProgress,
         );
       }
+    } catch (error) {
+      saveFailed = true;
+      throw error;
     } finally {
-      await actualApi.shutdown();
+      await actualApi.shutdown().catch((error) => {
+        if (!saveFailed) throw error;
+        logger("Failed to shut down Actual Budget", error);
+      });
     }
     return stats;
   }
@@ -132,9 +138,8 @@ export class ActualBudgetStorage implements TransactionStorage {
         logger("Warning: transactionHashType should be set to 'moneyman'");
       }
     } catch (error) {
-      throw new Error(
-        `Failed to send transactions to Actual: ${error instanceof Error ? error.message : error}`,
-      );
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Failed to send transactions to Actual: ${message}`);
     }
   }
 
@@ -189,7 +194,7 @@ export class ActualBudgetStorage implements TransactionStorage {
       }
     } catch (error) {
       throw new Error(
-        `Failed to initialize Actual Budget: ${error instanceof Error ? error.message : error}`,
+        `Failed to initialize Actual Budget: ${formatUnknownError(error)}`,
       );
     }
   }
@@ -198,6 +203,10 @@ export class ActualBudgetStorage implements TransactionStorage {
     tx: TransactionRow,
     actualAccountId: string,
   ): ImportTransactionEntity {
+    assert(
+      tx.chargedAmount !== null,
+      "Cannot export a null charged amount to Actual Budget",
+    );
     const amount = actualApi.utils.amountToInteger(tx.chargedAmount);
 
     return {
@@ -206,11 +215,11 @@ export class ActualBudgetStorage implements TransactionStorage {
       amount,
       payee_name: tx.description,
       cleared: tx.status === TransactionStatuses.Completed,
-      imported_id: hash(
+      imported_id: stableHash(
         this.config.options.scraping.transactionHashType === "moneyman"
           ? tx.uniqueId
           : tx.hash,
-      ).toString(),
+      ),
       notes: tx.memo,
     };
   }

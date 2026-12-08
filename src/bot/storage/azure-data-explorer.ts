@@ -8,7 +8,6 @@ import {
 import { sendError } from "../notifier.js";
 import { systemName, type MoneymanConfig } from "../../config.js";
 import { createLogger } from "../../utils/logger.js";
-import type { KustoIngestClient } from "azure-kusto-ingest/types/src/ingestClient.js";
 import type { TransactionRow, TransactionStorage } from "../../types.js";
 import { createSaveStats } from "../saveStats.js";
 import assert from "node:assert";
@@ -16,7 +15,8 @@ import assert from "node:assert";
 const logger = createLogger("azure-data-explorer");
 
 export class AzureDataExplorerStorage implements TransactionStorage {
-  ingestClient: KustoIngestClient;
+  readonly supportsPendingTransactions = true;
+  ingestClient: IngestClient;
 
   constructor(private config: MoneymanConfig) {}
 
@@ -64,6 +64,7 @@ export class AzureDataExplorerStorage implements TransactionStorage {
       "AzureDataExplorer",
       this.config.storage.azure?.tableName || "transactions",
       txns,
+      { pending: 0 },
     );
 
     if (!this.ingestClient) {
@@ -94,7 +95,7 @@ export class AzureDataExplorerStorage implements TransactionStorage {
       transaction,
       metadata: {
         scrapedBy: systemName,
-        scrapedAt: new Date().toISOString(),
+        scrapedAt: transaction.scrapedAt,
       },
     };
   }

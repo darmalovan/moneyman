@@ -7,11 +7,25 @@ import { systemName, type MoneymanConfig } from "../../config.js";
 const logger = createLogger("TelegramStorage");
 
 export class TelegramStorage implements TransactionStorage {
+  readonly supportsPendingTransactions = true;
   constructor(private config: MoneymanConfig) {}
 
   canSave() {
-    // Enable if we have a chat ID, the API key will be checked in notifier
-    return Boolean(this.config.options.notifications.telegram?.chatId);
+    // First check if telegram notifications are configured (required for sending)
+    const hasTelegramNotifications = Boolean(
+      this.config.options.notifications.telegram?.chatId,
+    );
+    if (!hasTelegramNotifications) {
+      return false;
+    }
+
+    // If storage.telegram is explicitly configured, use that setting
+    if (this.config.storage.telegram !== undefined) {
+      return this.config.storage.telegram.enabled;
+    }
+
+    // For backward compatibility, default to true if telegram notifications are configured
+    return true;
   }
 
   async saveTransactions(
@@ -20,13 +34,16 @@ export class TelegramStorage implements TransactionStorage {
   ) {
     logger("saveTransactions");
     await onProgress("Preparing JSON data");
-    const stats = createSaveStats("TelegramStorage", undefined, transactions);
+    const stats = createSaveStats("TelegramStorage", undefined, transactions, {
+      added: transactions.length,
+      pending: 0,
+    });
     await sendJSON(
       {
         metadata: {
           ...stats,
           scrapedBy: systemName,
-          scrapedAt: new Date().toISOString(),
+          scrapedAt: transactions[0]?.scrapedAt,
         },
         transactions,
       },

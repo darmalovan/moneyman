@@ -1,17 +1,31 @@
+/// <reference lib="esnext.disposable" />
 import { performance } from "perf_hooks";
 import { getAccountTransactions } from "./scrape.js";
 import { AccountConfig, AccountScrapeResult, ScraperConfig } from "../types.js";
-import { createLogger, logToMetadataFile } from "../utils/logger.js";
+import { createLogger } from "../utils/logger.js";
+import { loggerContextStore } from "../utils/asyncContext.js";
 import { createBrowser, createSecureBrowserContext } from "./browser.js";
 import { getFailureScreenShotPath } from "../utils/failureScreenshot.js";
 import { ScraperOptions } from "israeli-bank-scrapers";
 import { parallelLimit } from "async";
+import type { OtpRequest } from "./otp.js";
+import type { DomainTracker } from "../security/domains.js";
+import { aborted } from "node:util";
+import { randomUUID } from "node:crypto";
+import type { RunTiming, RunnerHooks } from "../types.js";
+import { scrapeLabel } from "../utils/scrapeLabel.js";
 
 const logger = createLogger("scraper");
 
 export const scraperOptions: Partial<ScraperOptions> = {
   navigationRetryCount: 3,
   viewportSize: { width: 1920, height: 1080 },
+  optInFeatures: [
+    "mizrahi:pendingIfHasGenericDescription",
+    "mizrahi:pendingIfNoIdentifier",
+    "mizrahi:pendingIfTodayTransaction",
+    "isracard-amex:skipAdditionalTransactionInformation",
+  ],
 };
 
 export async function scrapeAccounts(
@@ -21,13 +35,23 @@ export async function scrapeAccounts(
     futureMonthsToScrape,
     parallelScrapers,
     additionalTransactionInformation,
+    includeRawTransaction,
   }: ScraperConfig,
+  initDomainTracking: DomainTracker["initDomainTracking"],
   scrapeStatusChanged?: (
     status: Array<string>,
     totalTime?: number,
   ) => Promise<void>,
-  onError?: (e: Error, caller: string) => void,
+  onError?: (e: unknown, caller: string) => void | Promise<void>,
+  runtime: {
+    executablePath?: string;
+    headless?: boolean;
+    requestOtpCode?: OtpRequest;
+    signal?: AbortSignal;
+    onTiming?: RunnerHooks["onTiming"];
+  } = {},
 ) {
+  const scrapedAt = new Date().toISOString();
   const start = performance.now();
 
   logger(`scraping %d accounts`, accounts.length);
@@ -42,49 +66,103 @@ export async function scrapeAccounts(
   const status: Array<string> = [];
 
   logger("Creating a browser");
-  logToMetadataFile("Creating a browser");
-  const browser = await createBrowser();
-  logger(`Browser created, starting to scrape ${accounts.length} accounts`);
-
-  const results = await parallelLimit<AccountConfig, AccountScrapeResult[]>(
-    accounts.map((account, i) => async () => {
-      const { companyId } = account;
-      logToMetadataFile(`Scraping account #${i} (${companyId})`);
-      return scrapeAccount(
-        logger.extend(`#${i} (${companyId})`),
-        account,
-        {
-          browserContext: await createSecureBrowserContext(browser, companyId),
-          startDate,
-          companyId,
-          futureMonthsToScrape: futureMonths,
-          storeFailureScreenShotPath: getFailureScreenShotPath(companyId),
-          additionalTransactionInformation,
-          ...scraperOptions,
-        },
-        async (message, append = false) => {
-          status[i] = append ? `${status[i]} ${message}` : message;
-          return scrapeStatusChanged?.(status);
-        },
-      );
-    }),
-    Number(parallelScrapers),
+  runtime.signal?.throwIfAborted();
+  const browser = await createBrowser(
+    runtime.executablePath,
+    runtime.signal,
+    runtime.headless,
   );
-  logToMetadataFile("All accounts scraped");
-  const duration = (performance.now() - start) / 1000;
-  logger(`scraping ended, total duration: ${duration.toFixed(1)}s`);
-  await scrapeStatusChanged?.(status, duration);
-
   try {
-    logger(`closing browser`);
-    await browser?.close();
-  } catch (e) {
-    onError?.(e, "browser.close");
-    logger(`failed to close browser`, e);
-  }
+    runtime.signal?.throwIfAborted();
+    logger(`Browser created, starting to scrape ${accounts.length} accounts`);
+    const results = await parallelLimit<AccountConfig, AccountScrapeResult[]>(
+      accounts.map((account, i) => async () => {
+        runtime.signal?.throwIfAborted();
+        const { companyId } = account;
+        const timing: RunTiming = {
+          id: `scraper-${randomUUID()}`,
+          kind: "scraper",
+          name: scrapeLabel(account),
+          companyId,
+          scrapeId: account.scrapeId,
+          startedAt: Date.now(),
+        };
+        try {
+          await runtime.onTiming?.({ ...timing });
+          const result = await loggerContextStore.run(
+            { prefix: `[#${i} ${companyId}]` },
+            async () =>
+              scrapeAccount(
+                account,
+                {
+                  // Safe to remove when israeli-bank-scrapers upgrades to puppeteer 25+
+                  browserContext: (await createSecureBrowserContext(
+                    browser,
+                    companyId,
+                    initDomainTracking,
+                  )) as any,
+                  startDate,
+                  companyId,
+                  futureMonthsToScrape: futureMonths,
+                  storeFailureScreenShotPath: getFailureScreenShotPath(
+                    timing.name,
+                  ),
+                  additionalTransactionInformation,
+                  includeRawTransaction,
+                  ...scraperOptions,
+                },
+                scrapedAt,
+                async (message, append = false) => {
+                  status[i] = append ? `${status[i]} ${message}` : message;
+                  return scrapeStatusChanged?.(status);
+                },
+                runtime.requestOtpCode,
+              ),
+          );
+          timing.failed = !result.result.success;
+          return result;
+        } catch (error) {
+          timing.failed = true;
+          throw error;
+        } finally {
+          timing.endedAt = Date.now();
+          await runtime.onTiming?.({ ...timing });
+        }
+      }),
+      Number(parallelScrapers),
+    );
+    const duration = (performance.now() - start) / 1000;
+    logger(`scraping ended, total duration: ${duration.toFixed(1)}s`);
+    await scrapeStatusChanged?.(status, duration);
+    runtime.signal?.throwIfAborted();
 
-  logger(getStats(results));
-  return results;
+    logger(getStats(results));
+    return results;
+  } finally {
+    logger("closing browser");
+    try {
+      await browser[Symbol.asyncDispose]();
+    } catch (error) {
+      logger("failed to close browser", error);
+      const completed = new AbortController();
+      const warningDeadline = AbortSignal.any([
+        AbortSignal.timeout(3_000),
+        completed.signal,
+      ]);
+      try {
+        await Promise.race([
+          onError?.(error, "browser.close"),
+          aborted(warningDeadline, browser).then(() => {
+            throw warningDeadline.reason;
+          }),
+        ]);
+      } catch (notificationError) {
+        logger("failed to report browser close failure", notificationError);
+      } finally {
+        completed.abort();
+      }
+    }
+  }
 }
 
 function getStats(results: Array<AccountScrapeResult>) {
@@ -107,18 +185,20 @@ function getStats(results: Array<AccountScrapeResult>) {
 }
 
 async function scrapeAccount(
-  logger: debug.IDebugger,
   account: AccountConfig,
   scraperOptions: ScraperOptions,
+  scrapedAt: string,
   setStatusMessage: (message: string, append?: boolean) => Promise<void>,
+  requestOtpCode?: OtpRequest,
 ) {
-  logger(`scraping`);
+  logger(`scraping started`);
 
   const scraperStart = performance.now();
   const result = await getAccountTransactions(
     account,
     scraperOptions,
     (cid, step) => setStatusMessage(`[${cid}] ${step}`),
+    requestOtpCode,
   );
 
   const duration = (performance.now() - scraperStart) / 1000;
@@ -126,7 +206,9 @@ async function scrapeAccount(
   await setStatusMessage(`, took ${duration.toFixed(1)}s`, true);
 
   return {
+    scrapedAt,
     companyId: account.companyId,
+    scrapeId: account.scrapeId,
     result,
   };
 }

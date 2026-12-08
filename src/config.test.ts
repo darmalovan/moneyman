@@ -1,9 +1,22 @@
 import { jest } from "@jest/globals";
 import { mock } from "jest-mock-extended";
+import { subDays } from "date-fns";
 import type { Telegraf } from "telegraf";
+import {
+  BooleanEnvVarSchema,
+  MoneymanConfigSchema,
+  NotificationOptionsSchema,
+  ScrapingOptionsSchema,
+  SchedulingOptionsSchema,
+} from "./config.schema.js";
 
 jest.mock("dotenv/config", () => ({}));
 jest.mock("telegraf", () => ({ Telegraf: mock<Telegraf>() }));
+const configLogger = jest.fn();
+jest.mock("./utils/logger.js", () => ({
+  createLogger: () => configLogger,
+  logToPublicLog: jest.fn(),
+}));
 
 describe("config", () => {
   let originalEnv: NodeJS.ProcessEnv;
@@ -11,34 +24,68 @@ describe("config", () => {
   beforeEach(() => {
     originalEnv = process.env;
     jest.resetModules();
+    configLogger.mockClear();
   });
 
   afterEach(() => {
     process.env = originalEnv;
   });
 
-  it("should use environment variables when MONEYMAN_CONFIG is not set", async () => {
-    process.env = {
-      ...originalEnv,
-      DAYS_BACK: "15",
-      ACCOUNTS_TO_SCRAPE: "test1,test2",
-      TELEGRAM_API_KEY: "test-key",
-      TELEGRAM_CHAT_ID: "test-chat-id",
-      ACCOUNTS_JSON: JSON.stringify([
-        { companyId: "test", password: "pass", userCode: "12345" },
-      ]),
-      LOCAL_JSON_STORAGE: "true",
-    };
+  it("should default and clamp the telegram updateIntervalMs", () => {
+    const parse = (extra: object) =>
+      NotificationOptionsSchema.parse({
+        telegram: { apiKey: "key", chatId: "1", ...extra },
+      }).telegram?.updateIntervalMs;
 
-    const { config } = await import("./config.js");
+    expect(parse({})).toBe(500);
+    expect(parse({ updateIntervalMs: 1000 })).toBe(1000);
+    expect(parse({ updateIntervalMs: 10 })).toBe(250);
+  });
 
-    expect(config.options.scraping.daysBack).toBe(15);
-    expect(config.options.scraping.accountsToScrape).toEqual([
-      "test1",
-      "test2",
-    ]);
-    expect(config.options.notifications.telegram?.apiKey).toBe("test-key");
-    expect(config.options.notifications.telegram?.chatId).toBe("test-chat-id");
+  it("should parse empty config using defaults", () => {
+    const parsed = MoneymanConfigSchema.parse({});
+
+    expect(parsed.accounts).toEqual([]);
+    expect(parsed.storage.localJson?.enabled).toBe(true);
+    expect(parsed.options.scraping.daysBack).toBe(10);
+    expect(parsed.options.scraping.headless).toBe(true);
+    expect(parsed.options.scraping.includeRawTransaction).toBe(false);
+    expect(parsed.options.logging.getIpInfoUrl).toBe("https://ipinfo.io/json");
+  });
+
+  it("rejects fractional scraper concurrency at the configuration boundary", () => {
+    expect(
+      ScrapingOptionsSchema.safeParse({ maxParallelScrapers: 1.5 }).success,
+    ).toBe(false);
+  });
+
+  it.each([
+    [{}, true],
+    [{ sendReportFileToTelegram: true }, true],
+    [{ sendReportFileToTelegram: false }, false],
+  ])("preserves the report attachment setting %j", (extra, expected) => {
+    const parsed = NotificationOptionsSchema.parse({
+      telegram: { apiKey: "test-token", chatId: "1", ...extra },
+    });
+    expect(parsed.telegram?.sendReportFileToTelegram).toBe(expected);
+    expect(parsed.telegram?.sendLogFileToTelegram).toBe(true);
+  });
+
+  it("does not configure Telegram when omitted", () => {
+    expect(NotificationOptionsSchema.parse({}).telegram).toBeUndefined();
+  });
+
+  it("should allow manual-only runs or a valid cron schedule", () => {
+    expect(SchedulingOptionsSchema.parse({})).toEqual({});
+    for (const cron of ["0 9,21 * * *", "*/15 * * * *", "0 30 21 * * 1-5"]) {
+      expect(SchedulingOptionsSchema.parse({ cron })).toEqual({ cron });
+    }
+  });
+
+  it("should reject invalid cron schedules", () => {
+    for (const cron of ["", "09:00", "60 9 * * *", "0 24 * * *", "nope"]) {
+      expect(SchedulingOptionsSchema.safeParse({ cron }).success).toBe(false);
+    }
   });
 
   it("should use MONEYMAN_CONFIG when provided", async () => {
@@ -48,35 +95,23 @@ describe("config", () => {
       options: {
         scraping: {
           daysBack: 20,
-          futureMonths: 1,
-          transactionHashType: "",
-          additionalTransactionInfo: false,
-          hiddenDeprecations: [],
-          maxParallelScrapers: 1,
-          domainTracking: false,
           accountsToScrape: ["config1", "config2"],
         },
-        security: {
-          blockByDefault: false,
-        },
+        security: {},
         notifications: {
           telegram: {
             apiKey: "config-key",
             chatId: "config-chat-id",
           },
         },
-        logging: {
-          getIpInfoUrl: "https://ipinfo.io/json",
-        },
+        logging: {},
       },
     };
 
     process.env = {
       ...originalEnv,
+      MONEYMAN_CONFIG_PATH: undefined,
       MONEYMAN_CONFIG: JSON.stringify(configJson),
-      // These should be ignored when MONEYMAN_CONFIG is set
-      DAYS_BACK: "30",
-      ACCOUNTS_TO_SCRAPE: "env1,env2",
     };
 
     const { config } = await import("./config.js");
@@ -92,21 +127,75 @@ describe("config", () => {
     );
   });
 
-  it("should use default values when neither config nor env vars are provided", async () => {
+  it("builds narrow worker inputs from the per-run snapshot while keeping startup OTP infrastructure", async () => {
     process.env = {
       ...originalEnv,
-      ACCOUNTS_JSON: JSON.stringify([
-        { companyId: "test", password: "pass", userCode: "12345" },
-      ]),
-      LOCAL_JSON_STORAGE: "true",
+      MONEYMAN_CONFIG: JSON.stringify({
+        options: {
+          notifications: {
+            telegram: {
+              apiKey: "startup-token",
+              chatId: "123",
+              enableOtp: true,
+            },
+          },
+        },
+      }),
     };
-    delete process.env.DAYS_BACK;
-    delete process.env.ACCOUNTS_TO_SCRAPE;
-
-    const { config } = await import("./config.js");
-
-    expect(config.options.scraping.daysBack).toBe(10); // default value
-    expect(config.options.scraping.accountsToScrape).toBeUndefined(); // default value
+    const { getScraperConfig } = await import("./config.js");
+    const snapshot = MoneymanConfigSchema.parse({
+      accounts: [
+        { companyId: "hapoalim", password: "fresh-bank" },
+        { companyId: "leumi", password: "excluded-bank" },
+      ],
+      storage: {
+        webPost: {
+          url: "https://storage.test",
+          authorizationToken: "storage-secret",
+        },
+      },
+      options: {
+        scraping: {
+          accountsToScrape: ["hapoalim"],
+          daysBack: 23,
+          futureMonths: 4,
+          maxParallelScrapers: 3,
+          additionalTransactionInfo: true,
+          includeRawTransaction: true,
+          puppeteerExecutablePath: "fresh-browser",
+          headless: false,
+          domainTracking: true,
+        },
+        security: {
+          blockByDefault: true,
+          firewallSettings: ["hapoalim ALLOW bank.test"],
+        },
+      },
+    });
+    const before = Date.now();
+    const settings = getScraperConfig(snapshot);
+    expect(settings).toMatchObject({
+      accounts: [snapshot.accounts[0]],
+      futureMonthsToScrape: 4,
+      parallelScrapers: 3,
+      additionalTransactionInformation: true,
+      includeRawTransaction: true,
+      executablePath: "fresh-browser",
+      headless: false,
+      domainTracking: true,
+      firewallSettings: ["hapoalim ALLOW bank.test"],
+      blockByDefault: true,
+      enableOtp: true,
+    });
+    expect(settings.startDate.getTime()).toBeGreaterThanOrEqual(
+      subDays(before, 23).getTime(),
+    );
+    expect(settings.startDate.getTime()).toBeLessThanOrEqual(
+      subDays(Date.now(), 23).getTime(),
+    );
+    expect(JSON.stringify(settings)).not.toMatch(
+      /storage-secret|startup-token|excluded-bank/,
+    );
   });
 
   it("should validate config with zod schema", async () => {
@@ -117,31 +206,22 @@ describe("config", () => {
       options: {
         scraping: {
           daysBack: 15,
-          futureMonths: 1,
-          transactionHashType: "",
-          additionalTransactionInfo: false,
-          hiddenDeprecations: [],
-          maxParallelScrapers: 1,
-          domainTracking: false,
           accountsToScrape: ["test"],
         },
-        security: {
-          blockByDefault: false,
-        },
+        security: {},
         notifications: {
           telegram: {
             apiKey: "key",
             chatId: "123",
           },
         },
-        logging: {
-          getIpInfoUrl: "https://ipinfo.io/json",
-        },
+        logging: {},
       },
     };
 
     process.env = {
       ...originalEnv,
+      MONEYMAN_CONFIG_PATH: undefined,
       MONEYMAN_CONFIG: JSON.stringify(validConfig),
     };
 
@@ -159,22 +239,10 @@ describe("config", () => {
   ];
 
   const baseOptions = {
-    scraping: {
-      daysBack: 15,
-      futureMonths: 1,
-      transactionHashType: "",
-      additionalTransactionInfo: false,
-      hiddenDeprecations: [],
-      maxParallelScrapers: 1,
-      domainTracking: false,
-    },
-    security: {
-      blockByDefault: false,
-    },
+    scraping: {},
+    security: {},
     notifications: {},
-    logging: {
-      getIpInfoUrl: "https://ipinfo.io/json",
-    },
+    logging: {},
   };
 
   it.each(internalUrls)(
@@ -195,6 +263,7 @@ describe("config", () => {
 
       process.env = {
         ...originalEnv,
+        MONEYMAN_CONFIG_PATH: undefined,
         MONEYMAN_CONFIG: JSON.stringify(configWithUrl),
       };
 
@@ -219,6 +288,7 @@ describe("config", () => {
 
       process.env = {
         ...originalEnv,
+        MONEYMAN_CONFIG_PATH: undefined,
         MONEYMAN_CONFIG: JSON.stringify(configWithUrl),
       };
 
@@ -226,4 +296,526 @@ describe("config", () => {
       expect(config.storage.webPost?.url).toBe(url);
     },
   );
+
+  it("should use MONEYMAN_CONFIG_PATH when provided and MONEYMAN_CONFIG is not set", async () => {
+    const configJson = {
+      accounts: [{ companyId: "test", password: "pass", userCode: "12345" }],
+      storage: { localJson: { enabled: true } },
+      options: {
+        scraping: {
+          daysBack: 25,
+          futureMonths: 2,
+          maxParallelScrapers: 2,
+          accountsToScrape: ["path1", "path2"],
+        },
+        security: { blockByDefault: true },
+        notifications: {
+          telegram: {
+            apiKey: "path-key",
+            chatId: "path-chat-id",
+          },
+        },
+        logging: {},
+      },
+    };
+
+    // Create a temporary config file
+    const { mkdtempSync, writeFileSync } = await import("fs");
+    const { join } = await import("path");
+    const { tmpdir } = await import("os");
+    const tempDir = mkdtempSync(join(tmpdir(), "moneyman-test-"));
+    const configPath = join(tempDir, "config.json");
+    writeFileSync(configPath, JSON.stringify(configJson, null, 2));
+
+    process.env = {
+      ...originalEnv,
+      MONEYMAN_CONFIG_PATH: configPath,
+    };
+    delete process.env.MONEYMAN_CONFIG;
+
+    const { config } = await import("./config.js");
+
+    expect(config.options.scraping.daysBack).toBe(25);
+    expect(config.options.scraping.accountsToScrape).toEqual([
+      "path1",
+      "path2",
+    ]);
+    expect(config.options.scraping.maxParallelScrapers).toBe(2);
+    expect(config.options.notifications.telegram?.apiKey).toBe("path-key");
+    expect(config.options.notifications.telegram?.chatId).toBe("path-chat-id");
+    expect(config.options.security.blockByDefault).toBe(true);
+
+    // Cleanup
+    const { unlinkSync, rmdirSync } = await import("fs");
+    unlinkSync(configPath);
+    rmdirSync(tempDir);
+  });
+
+  it("should support includeRawTransaction option", async () => {
+    const configWithRawTransaction = {
+      accounts: [{ companyId: "test", password: "pass", userCode: "12345" }],
+      storage: { localJson: { enabled: true } },
+      options: {
+        scraping: {
+          includeRawTransaction: true,
+        },
+        security: {},
+        notifications: {},
+        logging: {},
+      },
+    };
+
+    process.env = {
+      ...originalEnv,
+      MONEYMAN_CONFIG_PATH: undefined,
+      MONEYMAN_CONFIG: JSON.stringify(configWithRawTransaction),
+    };
+
+    const { config } = await import("./config.js");
+
+    expect(config.options.scraping.includeRawTransaction).toBe(true);
+  });
+
+  it("should default includeRawTransaction to false when not specified", async () => {
+    const configWithoutRawTransaction = {
+      accounts: [{ companyId: "test", password: "pass", userCode: "12345" }],
+      storage: { localJson: { enabled: true } },
+      options: {
+        scraping: {
+          daysBack: 15,
+        },
+        security: {},
+        notifications: {},
+        logging: {},
+      },
+    };
+
+    process.env = {
+      ...originalEnv,
+      MONEYMAN_CONFIG_PATH: undefined,
+      MONEYMAN_CONFIG: JSON.stringify(configWithoutRawTransaction),
+    };
+
+    const { config } = await import("./config.js");
+
+    expect(config.options.scraping.includeRawTransaction).toBe(false);
+  });
+
+  it("should prioritize MONEYMAN_CONFIG over MONEYMAN_CONFIG_PATH", async () => {
+    const configJsonFromEnv = {
+      accounts: [{ companyId: "test", password: "pass", userCode: "12345" }],
+      storage: { localJson: { enabled: true } },
+      options: {
+        scraping: {
+          daysBack: 30,
+          accountsToScrape: ["env1"],
+        },
+        security: {},
+        notifications: {
+          telegram: {
+            apiKey: "env-key",
+            chatId: "env-chat-id",
+          },
+        },
+        logging: {},
+      },
+    };
+
+    const configJsonFromFile = {
+      accounts: [{ companyId: "test", password: "pass", userCode: "12345" }],
+      storage: { localJson: { enabled: true } },
+      options: {
+        scraping: {
+          daysBack: 50,
+          accountsToScrape: ["file1"],
+        },
+        security: {},
+        notifications: {},
+        logging: {},
+      },
+    };
+
+    // Create a temporary config file
+    const { mkdtempSync, writeFileSync } = await import("fs");
+    const { join } = await import("path");
+    const { tmpdir } = await import("os");
+    const tempDir = mkdtempSync(join(tmpdir(), "moneyman-test-"));
+    const configPath = join(tempDir, "config.json");
+    writeFileSync(configPath, JSON.stringify(configJsonFromFile, null, 2));
+
+    process.env = {
+      ...originalEnv,
+      MONEYMAN_CONFIG: JSON.stringify(configJsonFromEnv),
+      MONEYMAN_CONFIG_PATH: configPath,
+    };
+
+    const { config } = await import("./config.js");
+
+    // Should use MONEYMAN_CONFIG, not MONEYMAN_CONFIG_PATH
+    expect(config.options.scraping.daysBack).toBe(30);
+    expect(config.options.scraping.accountsToScrape).toEqual(["env1"]);
+    expect(config.options.notifications.telegram?.apiKey).toBe("env-key");
+
+    // Cleanup
+    const { unlinkSync, rmdirSync } = await import("fs");
+    unlinkSync(configPath);
+    rmdirSync(tempDir);
+  });
+
+  it("should support JSONC (JSON with comments) in config file", async () => {
+    const configJsonc = `{
+      // This is a comment
+      "accounts": [
+        { "companyId": "test", "password": "pass", "userCode": "12345" }
+      ],
+      "storage": {
+        "localJson": { "enabled": true }
+      },
+      "options": {
+        "scraping": {
+          "daysBack": 35 // days to look back
+        },
+        "security": {},
+        "notifications": {},
+        "logging": {}
+      }
+    }`;
+
+    // Create a temporary config file
+    const { mkdtempSync, writeFileSync } = await import("fs");
+    const { join } = await import("path");
+    const { tmpdir } = await import("os");
+    const tempDir = mkdtempSync(join(tmpdir(), "moneyman-test-"));
+    const configPath = join(tempDir, "config.jsonc");
+    writeFileSync(configPath, configJsonc);
+
+    process.env = {
+      ...originalEnv,
+      MONEYMAN_CONFIG: "",
+      MONEYMAN_CONFIG_PATH: configPath,
+    };
+
+    const { config } = await import("./config.js");
+
+    expect(config.options.scraping.daysBack).toBe(35);
+    expect(config.accounts).toHaveLength(1);
+
+    // Cleanup
+    const { unlinkSync, rmdirSync } = await import("fs");
+    unlinkSync(configPath);
+    rmdirSync(tempDir);
+  });
+
+  describe("error scenarios", () => {
+    it("should handle invalid JSON in MONEYMAN_CONFIG", async () => {
+      const invalidJson = '{ "accounts": [ invalid json }';
+
+      process.env = {
+        ...originalEnv,
+        MONEYMAN_CONFIG_PATH: undefined,
+        MONEYMAN_CONFIG: invalidJson,
+      };
+
+      await expect(import("./config.js")).rejects.toThrow();
+    });
+
+    it("should handle invalid JSON in config file", async () => {
+      const invalidJsonc = '{ "accounts": [ invalid json }';
+
+      // Create a temporary config file with invalid JSON
+      const { mkdtempSync, writeFileSync } = await import("fs");
+      const { join } = await import("path");
+      const { tmpdir } = await import("os");
+      const tempDir = mkdtempSync(join(tmpdir(), "moneyman-test-"));
+      const configPath = join(tempDir, "config.json");
+      writeFileSync(configPath, invalidJsonc);
+
+      process.env = {
+        ...originalEnv,
+        MONEYMAN_CONFIG: undefined,
+        MONEYMAN_CONFIG_PATH: configPath,
+      };
+
+      // The config module should fall back to default config when parsing fails
+      const { config } = await import("./config.js");
+
+      // Should return default config with empty accounts
+      expect(config.accounts).toEqual([]);
+      expect(config.storage.localJson?.enabled).toBe(true);
+
+      // Cleanup
+      const { unlinkSync, rmdirSync } = await import("fs");
+      unlinkSync(configPath);
+      rmdirSync(tempDir);
+    });
+
+    it("should handle missing required fields in account config", async () => {
+      const configWithMissingFields = {
+        accounts: [
+          {
+            companyId: "test",
+            // Missing required 'password' field
+          },
+        ],
+        storage: { localJson: { enabled: true } },
+        options: {
+          scraping: {},
+          security: {},
+          notifications: {},
+          logging: {},
+        },
+      };
+
+      process.env = {
+        ...originalEnv,
+        MONEYMAN_CONFIG_PATH: undefined,
+        MONEYMAN_CONFIG: JSON.stringify(configWithMissingFields),
+      };
+
+      await expect(import("./config.js")).rejects.toThrow();
+    });
+
+    it("should handle invalid email format in Google Sheets config", async () => {
+      const configWithInvalidEmail = {
+        accounts: [{ companyId: "test", password: "pass", userCode: "12345" }],
+        storage: {
+          googleSheets: {
+            serviceAccountPrivateKey: "test-key",
+            serviceAccountEmail: "not-a-valid-email", // Invalid email format
+            sheetId: "test-sheet-id",
+            worksheetName: "test-worksheet",
+          },
+        },
+        options: {
+          scraping: {},
+          security: {},
+          notifications: {},
+          logging: {},
+        },
+      };
+
+      process.env = {
+        ...originalEnv,
+        MONEYMAN_CONFIG_PATH: undefined,
+        MONEYMAN_CONFIG: JSON.stringify(configWithInvalidEmail),
+      };
+
+      await expect(import("./config.js")).rejects.toThrow();
+    });
+
+    it("should handle invalid URL format in storage providers", async () => {
+      const configWithInvalidUrl = {
+        accounts: [{ companyId: "test", password: "pass", userCode: "12345" }],
+        storage: {
+          actual: {
+            serverUrl: "not-a-valid-url", // Invalid URL format
+            password: "test-password",
+            budgetId: "test-budget-id",
+            accounts: {},
+          },
+        },
+        options: {
+          scraping: {},
+          security: {},
+          notifications: {},
+          logging: {},
+        },
+      };
+
+      process.env = {
+        ...originalEnv,
+        MONEYMAN_CONFIG_PATH: undefined,
+        MONEYMAN_CONFIG: JSON.stringify(configWithInvalidUrl),
+      };
+
+      await expect(import("./config.js")).rejects.toThrow();
+    });
+
+    it("should handle out-of-range values in scraping options", async () => {
+      const configWithInvalidRange = {
+        accounts: [{ companyId: "test", password: "pass", userCode: "12345" }],
+        storage: { localJson: { enabled: true } },
+        options: {
+          scraping: {
+            daysBack: 500, // Exceeds schema max constraint
+            maxParallelScrapers: 20, // Exceeds schema max constraint
+          },
+          security: {},
+          notifications: {},
+          logging: {},
+        },
+      };
+
+      process.env = {
+        ...originalEnv,
+        MONEYMAN_CONFIG_PATH: "must-not-read.json",
+        MONEYMAN_CONFIG: JSON.stringify(configWithInvalidRange),
+      };
+
+      await expect(import("./config.js")).rejects.toThrow();
+    });
+
+    it("should handle missing telegram required fields", async () => {
+      const configWithMissingTelegramFields = {
+        accounts: [{ companyId: "test", password: "pass", userCode: "12345" }],
+        storage: { localJson: { enabled: true } },
+        options: {
+          scraping: {},
+          security: {},
+          notifications: {
+            telegram: {
+              apiKey: "test-key",
+              // Missing required 'chatId' field
+            },
+          },
+          logging: {},
+        },
+      };
+
+      process.env = {
+        ...originalEnv,
+        MONEYMAN_CONFIG_PATH: undefined,
+        MONEYMAN_CONFIG: JSON.stringify(configWithMissingTelegramFields),
+      };
+
+      await expect(import("./config.js")).rejects.toThrow();
+    });
+
+    it("should handle empty string values in required fields", async () => {
+      const configWithEmptyStrings = {
+        accounts: [
+          {
+            companyId: "", // Empty string (min 1 character required)
+            password: "pass",
+          },
+        ],
+        storage: { localJson: { enabled: true } },
+        options: {
+          scraping: {},
+          security: {},
+          notifications: {},
+          logging: {},
+        },
+      };
+
+      process.env = {
+        ...originalEnv,
+        MONEYMAN_CONFIG_PATH: undefined,
+        MONEYMAN_CONFIG: JSON.stringify(configWithEmptyStrings),
+      };
+
+      await expect(import("./config.js")).rejects.toThrow();
+    });
+  });
+
+  describe("getIpInfoUrl configuration", () => {
+    it("should allow getIpInfoUrl to be false", () => {
+      const configWithDisabledIp = {
+        accounts: [{ companyId: "test", password: "pass" }],
+        storage: { localJson: { enabled: true } },
+        options: {
+          scraping: {},
+          security: {},
+          notifications: {},
+          logging: {
+            getIpInfoUrl: false,
+          },
+        },
+      };
+
+      const parsed = MoneymanConfigSchema.parse(configWithDisabledIp);
+      expect(parsed.options.logging.getIpInfoUrl).toBe(false);
+    });
+
+    it("should allow getIpInfoUrl to be a valid URL string", () => {
+      const configWithCustomUrl = {
+        accounts: [{ companyId: "test", password: "pass" }],
+        storage: { localJson: { enabled: true } },
+        options: {
+          scraping: {},
+          security: {},
+          notifications: {},
+          logging: {
+            getIpInfoUrl: "https://api.myservice.com/ip",
+          },
+        },
+      };
+
+      const parsed = MoneymanConfigSchema.parse(configWithCustomUrl);
+      expect(parsed.options.logging.getIpInfoUrl).toBe(
+        "https://api.myservice.com/ip",
+      );
+    });
+
+    it("should use default URL when getIpInfoUrl is not provided", () => {
+      const configWithoutIpUrl = {
+        accounts: [{ companyId: "test", password: "pass" }],
+        storage: { localJson: { enabled: true } },
+        options: {
+          scraping: {},
+          security: {},
+          notifications: {},
+          logging: {},
+        },
+      };
+
+      const parsed = MoneymanConfigSchema.parse(configWithoutIpUrl);
+      expect(parsed.options.logging.getIpInfoUrl).toBe(
+        "https://ipinfo.io/json",
+      );
+    });
+
+    it("should reject invalid URL for getIpInfoUrl", () => {
+      const configWithInvalidUrl = {
+        accounts: [{ companyId: "test", password: "pass" }],
+        storage: { localJson: { enabled: true } },
+        options: {
+          scraping: {},
+          security: {},
+          notifications: {},
+          logging: {
+            getIpInfoUrl: "not-a-valid-url",
+          },
+        },
+      };
+
+      expect(() => MoneymanConfigSchema.parse(configWithInvalidUrl)).toThrow();
+    });
+
+    it("should reject true for getIpInfoUrl (only false or URL allowed)", () => {
+      const configWithTrue = {
+        accounts: [{ companyId: "test", password: "pass" }],
+        storage: { localJson: { enabled: true } },
+        options: {
+          scraping: {},
+          security: {},
+          notifications: {},
+          logging: {
+            getIpInfoUrl: true,
+          },
+        },
+      };
+
+      expect(() => MoneymanConfigSchema.parse(configWithTrue)).toThrow();
+    });
+  });
+});
+
+describe("BooleanEnvVarSchema", () => {
+  test.each([
+    ["true", true],
+    ["True", true],
+    ["TRUE", true],
+    ["1", true],
+    ["false", false],
+    ["False", false],
+    ["0", false],
+    ["", false],
+    ["random-value", false],
+    [undefined, false],
+    [null, false],
+  ])("should parse %p as %p", (input, expected) => {
+    const result = BooleanEnvVarSchema.parse(input);
+    expect(result).toBe(expected);
+  });
 });

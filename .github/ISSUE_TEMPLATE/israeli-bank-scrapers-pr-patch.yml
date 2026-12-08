@@ -1,0 +1,44 @@
+name: Patch israeli-bank-scrapers PR
+description: Create an issue to patch the israeli-bank-scrapers package with changes from an upstream pull request
+title: "Patch israeli-bank-scrapers PR: "
+labels: ["patch", "israeli-bank-scrapers"]
+body:
+  - type: input
+    id: pr-number
+    attributes:
+      label: Pull Request Number
+      description: Enter the PR number from https://github.com/eshaham/israeli-bank-scrapers
+      placeholder: "123"
+    validations:
+      required: true
+
+  - type: input
+    id: pr-title
+    attributes:
+      label: Pull Request Title
+      description: The title of the pull request
+      placeholder: "Fix login issue for Hapoalim"
+    validations:
+      required: true
+
+  - type: textarea
+    id: instructions
+    attributes:
+      label: Instructions
+      value: |
+        This issue is to patch the israeli-bank-scrapers package to contain the changes in the PR. Do not modify the patch file directly, you must use the patch-package package for that.
+
+        ## Steps
+
+        **Important:** Apply patches to existing node_modules, don't replace them!
+
+        - [ ] Run `npm ci` to install dependencies and apply existing patches
+        - [ ] Verify the existing patch was applied by checking the modified files in node_modules
+        - [ ] Review the PR changes on GitHub to understand what needs to be changed
+        - [ ] Apply the PR changes directly to the files in node_modules (on top of existing patches)
+        - [ ] Run `npx patch-package israeli-bank-scrapers` to update the patch file
+        - [ ] Verify the updated patch contains both old and new changes
+
+        **Note:** Review the PR diff on GitHub directly. Do NOT clone/build the PR branch and copy files to node_modules as this will replace existing patches. Instead, manually apply the changes from the PR to the existing files in node_modules.
+    validations:
+      required: true

@@ -3,7 +3,7 @@ import {
   TransactionStatuses,
   TransactionTypes,
 } from "israeli-bank-scrapers/lib/transactions.js";
-import { transactionUniqueId, transactionHash } from "./utils.js";
+import { transactionUniqueId, transactionHash, stableHash } from "./utils.js";
 import { CompanyTypes } from "israeli-bank-scrapers";
 
 const transaction1: Transaction = {
@@ -101,6 +101,53 @@ describe("transactionHash", () => {
       expect(hash).not.toContain("null");
       expect(hash).not.toContain("undefined");
     }
+  });
+
+  describe("error handling for malformed transactions", () => {
+    it("should throw error when transaction has null date", () => {
+      const transactionWithNullDate = {
+        ...transaction1,
+        date: null,
+      };
+
+      expect(() => {
+        transactionHash(
+          transactionWithNullDate as any,
+          CompanyTypes.hapoalim,
+          "123",
+        );
+      }).toThrow();
+    });
+
+    it("should throw error when transaction has undefined date", () => {
+      const transactionWithUndefinedDate = {
+        ...transaction1,
+        date: undefined,
+      };
+
+      expect(() => {
+        transactionHash(
+          transactionWithUndefinedDate as any,
+          CompanyTypes.hapoalim,
+          "123",
+        );
+      }).toThrow();
+    });
+
+    it("should throw error when transaction has invalid date string", () => {
+      const transactionWithInvalidDate = {
+        ...transaction1,
+        date: "invalid-date",
+      };
+
+      expect(() => {
+        transactionHash(
+          transactionWithInvalidDate as any,
+          CompanyTypes.hapoalim,
+          "123",
+        );
+      }).toThrow();
+    });
   });
 });
 
@@ -204,4 +251,27 @@ describe("transactionUniqueId", () => {
       expect(id).toContain(`${tx.description}_${tx.memo}`);
     },
   );
+});
+
+describe("stableHash", () => {
+  it("should return a known, stable value for a given input", () => {
+    // This value must never change, it is used as an external import id
+    expect(stableHash("abc")).toBe("ba7816bf8f01cfea414140de5dae2223");
+  });
+
+  it("should return the same hash for the same input", () => {
+    expect(stableHash(transaction1.description)).toBe(
+      stableHash(transaction1.description),
+    );
+  });
+
+  it("should return different hashes for different inputs", () => {
+    expect(stableHash(transaction1.description)).not.toBe(
+      stableHash(transaction2.description),
+    );
+  });
+
+  it("should fit YNAB's 36 characters import_id limit", () => {
+    expect(stableHash(transaction1.description).length).toBeLessThanOrEqual(36);
+  });
 });

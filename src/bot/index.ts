@@ -1,52 +1,96 @@
-import { saveResults, storages } from "./storage/index.js";
-import { AccountScrapeResult, Runner } from "../types.js";
+import { saveResults } from "./storage/index.js";
+import { AccountScrapeResult, Runner, TransactionStorage } from "../types.js";
 import { createLogger, logToPublicLog } from "../utils/logger.js";
-import { getSummaryMessages } from "./messages.js";
-import {
-  editMessage,
-  send,
-  sendError,
-  sendJSON,
-  sendPhotos,
-} from "./notifier.js";
+import { reportTransport, reportUpdateIntervalMs } from "./notifier.js";
+import { formatUnknownError } from "../utils/utils.js";
+import { createReportPublisher } from "./reportPublisher.js";
+import { createRunReport, type RunReport } from "./runReport.js";
+import { readReportLogs } from "../utils/secure-log.js";
+import { config } from "../config.js";
+import { createScreenshotDataUrl } from "./screenshotDataUrl.js";
 
 const logger = createLogger("bot");
 
-export async function runWithStorage(runScraper: Runner) {
-  const message = await send("Starting...");
-  if (!storages.length) {
-    logger("No storages found, aborting");
-    await editMessage(message?.message_id, "No storages found, aborting");
-    return;
+export async function runWithStorage(
+  runScraper: Runner,
+  storages: readonly TransactionStorage[],
+  publication: {
+    report: RunReport;
+    reportSent: boolean;
+    logsSent?: boolean;
+  } = { report: createRunReport(), reportSent: false },
+): Promise<typeof publication> {
+  const sendReportFile =
+    Boolean(reportTransport) &&
+    (config.options.notifications.telegram?.sendReportFileToTelegram ?? false);
+  const { report, finish } = createReportPublisher(publication.report, {
+    transport: reportTransport,
+    sendReportFile,
+    intervalMs: reportUpdateIntervalMs,
+  });
+  publication.report = report;
+
+  try {
+    if (!storages.length) {
+      logger("No storages found, aborting");
+      report.notices.push("No storages found, aborting");
+      return publication;
+    }
+
+    await runScraper({
+      onTiming(timing) {
+        const timings = (report.timings ??= []);
+        const index = timings.findIndex(({ id }) => id === timing.id);
+        if (index === -1) timings.push({ ...timing });
+        else timings[index] = { ...timing };
+      },
+      async onStatusChanged(status: Array<string>, totalTime?: number) {
+        logger(`scrape status: ${status.join(" | ")}`);
+        report.scrape = { status, totalTimeSec: totalTime };
+      },
+      async onResultsReady(results: AccountScrapeResult[]) {
+        logger(`scrape results ready (${results.length} results)`);
+        report.summary = { results };
+        const failedAccounts = results.filter(({ result }) => !result.success);
+        if (failedAccounts.length) {
+          report.failed = true;
+          logger(
+            `Accounts that failed: ${failedAccounts.map(({ companyId }) => companyId).join(", ")}`,
+          );
+        }
+        await saveResults(results, report, storages);
+      },
+      async onError(e: unknown, caller: string = "unknown") {
+        report.failed = true;
+        report.errors.push({
+          caller,
+          message:
+            e instanceof Error && e.stack
+              ? `${e.message}\n${e.stack}`
+              : formatUnknownError(e),
+        });
+      },
+      async onBeforeStart() {},
+      async failureScreenshotsHandler(photos) {
+        if (!reportTransport || !sendReportFile) return;
+        report.screenshots.push(
+          ...(await Promise.all(
+            photos.map(async ({ photoPath, caption }) => ({
+              caption,
+              ...(await createScreenshotDataUrl(photoPath)),
+            })),
+          )),
+        );
+      },
+    });
+
+    logToPublicLog("Scraping ended", logger);
+  } finally {
+    report.endedAt = new Date();
+    const logs = sendReportFile ? readReportLogs() : undefined;
+    publication.reportSent = await finish(logs);
+    publication.logsSent = publication.reportSent && logs !== undefined;
   }
 
-  await runScraper({
-    async onStatusChanged(status: Array<string>, totalTime?: number) {
-      const text = status.join("\n");
-      await editMessage(
-        message?.message_id,
-        totalTime
-          ? text + `\n\nTotal time: ${totalTime.toFixed(1)} seconds`
-          : text,
-      );
-    },
-    async onResultsReady(results: AccountScrapeResult[]) {
-      const summaryMessage = getSummaryMessages(results);
-      await send(summaryMessage, "HTML");
-      await saveResults(results);
-    },
-    async onError(e: Error, caller: string = "unknown") {
-      await sendError(e, caller);
-    },
-    async onBeforeStart() {},
-    async failureScreenshotsHandler(photos) {
-      await sendPhotos(photos);
-    },
-    async reportRunMetadata(metadata) {
-      await sendJSON(metadata, "run-metadata.txt");
-    },
-  });
-
-  logger("Scraping ended");
-  logToPublicLog("Scraping ended");
+  return publication;
 }

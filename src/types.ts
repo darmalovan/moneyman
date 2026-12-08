@@ -9,9 +9,11 @@ export type { Transaction };
 
 export type AccountConfig = ScraperCredentials & {
   companyId: CompanyTypes;
+  scrapeId?: string;
 };
 
 export interface TransactionRow extends Transaction {
+  scrapedAt: string;
   account: string;
   companyId: CompanyTypes;
   hash: string;
@@ -19,7 +21,10 @@ export interface TransactionRow extends Transaction {
 }
 
 export interface AccountScrapeResult {
+  /** ISO timestamp captured when the originating scrape run starts. */
+  scrapedAt: string;
   companyId: CompanyTypes;
+  scrapeId?: string;
   result: ScraperScrapingResult;
 }
 
@@ -30,12 +35,33 @@ export type CategoryDef = {
   eq?: Array<string>;
 };
 
+export interface AccountStatus {
+  companyId: string;
+  success: boolean;
+  errorType?: string;
+  errorMessage?: string;
+  accountCount?: number;
+  txnCount?: number;
+}
+
+export interface SaveContext {
+  accountResults?: AccountStatus[];
+}
+
 export interface TransactionStorage {
+  /**
+   * Receive pending transactions as well as completed ones. Defaults to false.
+   * Dual-output providers may still exclude pending from their structured output.
+   */
+  readonly supportsPendingTransactions?: boolean;
   canSave(): boolean;
+  /** Called with completed transactions unless supportsPendingTransactions is true. */
   saveTransactions(
     txns: Array<TransactionRow>,
     onProgress: (status: string) => Promise<void>,
+    context?: SaveContext,
   ): Promise<SaveStats>;
+  sendLogs?(logs: string): Promise<void>;
 }
 
 export type ScraperConfig = {
@@ -44,6 +70,7 @@ export type ScraperConfig = {
   parallelScrapers: number;
   accounts: Array<AccountConfig>;
   additionalTransactionInformation: boolean;
+  includeRawTransaction: boolean;
 };
 
 export type ImageWithCaption = {
@@ -51,18 +78,43 @@ export type ImageWithCaption = {
   caption: string;
 };
 
-export type RunMetadata = {
-  domainsByCompany: Partial<Record<CompanyTypes, unknown>>;
-  networkInfo: unknown;
-  metadataLogEntries: Array<string>;
-};
+export interface RunTiming {
+  id: string;
+  parentId?: string;
+  kind: "scraper" | "storage" | "step";
+  name: string;
+  companyId?: AccountScrapeResult["companyId"];
+  scrapeId?: string;
+  /** Epoch milliseconds, shared across the runner and scraper worker. */
+  startedAt: number;
+  endedAt?: number;
+  failed?: boolean;
+}
 
 export interface RunnerHooks {
+  onTiming?(timing: RunTiming): Promise<void> | void;
   onBeforeStart(): Promise<void>;
   onStatusChanged(rows: string[], totalTime?: number): Promise<void>;
   onResultsReady(results: AccountScrapeResult[]): Promise<void>;
-  onError(e: Error, caller?: string): Promise<void>;
+  onError(e: unknown, caller?: string): Promise<void>;
   failureScreenshotsHandler: (photos: ImageWithCaption[]) => Promise<unknown>;
-  reportRunMetadata(metadata: RunMetadata): Promise<void>;
 }
 export type Runner = (hooks: RunnerHooks) => Promise<void>;
+
+export type RunTrigger = "manual" | "scheduled" | "startup";
+
+export type RunStatus = {
+  trigger: RunTrigger;
+  startedAt: Date;
+  endedAt: Date;
+  failed: boolean;
+  failedLogins?: Pick<AccountScrapeResult, "companyId" | "scrapeId">[];
+};
+
+export type RunHandle = {
+  /** Whether this call started a run. When false, `finished` resolves to undefined. */
+  started: boolean;
+  error?: string;
+  /** Settles when the run this handle started has finished. */
+  finished: Promise<RunStatus | undefined>;
+};

@@ -14,9 +14,32 @@ import {
 import type { DomainTracker } from "../security/domains.js";
 import { solveTurnstile } from "./cloudflareSolver.js";
 
-// add stealth plugin and use defaults (all evasion techniques)
 import StealthPlugin from "puppeteer-extra-plugin-stealth";
-puppeteer.use(StealthPlugin());
+import UserAgentOverride from "puppeteer-extra-plugin-stealth/evasions/user-agent-override/index.js";
+import WebglVendor from "puppeteer-extra-plugin-stealth/evasions/webgl.vendor/index.js";
+
+export const acceptLanguage = "en-US,en;q=0.9,he;q=0.8";
+
+/**
+ * Present one consistent Linux desktop identity. By default the stealth
+ * plugin rewrites a Linux user agent to Windows and reports a Mac GPU, which
+ * contradicts the rest of the (Linux container) fingerprint.
+ */
+export const stealthOptions = {
+  userAgent: { maskLinux: false, locale: acceptLanguage },
+  webgl: {
+    vendor: "Google Inc. (Intel)",
+    renderer:
+      "ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)",
+  },
+};
+
+const stealth = StealthPlugin();
+stealth.enabledEvasions.delete("user-agent-override");
+stealth.enabledEvasions.delete("webgl.vendor");
+puppeteer.use(stealth);
+puppeteer.use(UserAgentOverride(stealthOptions.userAgent));
+puppeteer.use(WebglVendor(stealthOptions.webgl));
 
 export const browserArgs = [
   "--disable-dev-shm-usage",
@@ -85,14 +108,11 @@ async function initCloudflareSkipping(browserContext: BrowserContext) {
         const page = await target.page();
         if (!page) return;
 
-        const userAgent = await page.evaluate(() => navigator.userAgent);
-        const newUA = userAgent.replace("HeadlessChrome/", "Chrome/");
-        logger("Replacing user agent", { userAgent, newUA });
-
-        await page.setUserAgent(newUA);
-        await page.setExtraHTTPHeaders({
-          "accept-language": "en-US,en;q=0.9,he;q=0.8",
-        });
+        // The user agent (headless marker stripped, platform, client hints)
+        // is set by the stealth plugin's UserAgentOverride. Calling
+        // page.setUserAgent here would reset its platform values, and
+        // evaluating on the page races with the scraper's first navigation.
+        await page.setExtraHTTPHeaders({ "accept-language": acceptLanguage });
         await page.evaluateOnNewDocument(() => {
           // Apply lightweight stealth patches before page scripts run.
           Object.defineProperty(navigator, "webdriver", {

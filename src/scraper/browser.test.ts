@@ -1,15 +1,69 @@
 import { EventEmitter, getEventListeners } from "node:events";
 import puppeteer from "puppeteer-extra";
-import { createBrowser } from "./browser.js";
+import StealthPlugin from "puppeteer-extra-plugin-stealth";
+import UserAgentOverride from "puppeteer-extra-plugin-stealth/evasions/user-agent-override/index.js";
+import WebglVendor from "puppeteer-extra-plugin-stealth/evasions/webgl.vendor/index.js";
+import { acceptLanguage, createBrowser, stealthOptions } from "./browser.js";
 
 jest.mock("puppeteer-extra", () => ({
   __esModule: true,
   default: { use: jest.fn(), launch: jest.fn() },
 }));
-jest.mock("puppeteer-extra-plugin-stealth", () => ({
-  __esModule: true,
-  default: jest.fn(() => ({})),
-}));
+jest.mock("puppeteer-extra-plugin-stealth", () => {
+  const enabledEvasions = new Set([
+    "navigator.webdriver",
+    "user-agent-override",
+    "webgl.vendor",
+  ]);
+  return {
+    __esModule: true,
+    default: jest.fn(() => ({ name: "stealth", enabledEvasions })),
+  };
+});
+jest.mock(
+  "puppeteer-extra-plugin-stealth/evasions/user-agent-override/index.js",
+  () => ({
+    __esModule: true,
+    default: jest.fn((opts) => ({ name: "user-agent-override", opts })),
+  }),
+);
+jest.mock(
+  "puppeteer-extra-plugin-stealth/evasions/webgl.vendor/index.js",
+  () => ({
+    __esModule: true,
+    default: jest.fn((opts) => ({ name: "webgl.vendor", opts })),
+  }),
+);
+
+// Captured at import time, before beforeEach clears the mocks.
+const registeredPlugins = jest
+  .mocked(puppeteer.use)
+  .mock.calls.map(([plugin]) => plugin as unknown as { name: string });
+
+describe("stealth setup", () => {
+  it("replaces the default user-agent and WebGL evasions with consistent Linux ones", () => {
+    const stealth = jest.mocked(StealthPlugin).mock.results[0].value;
+    expect([...stealth.enabledEvasions]).toEqual(["navigator.webdriver"]);
+    expect(registeredPlugins.map(({ name }) => name)).toEqual([
+      "stealth",
+      "user-agent-override",
+      "webgl.vendor",
+    ]);
+  });
+
+  it("does not mask Linux as another OS", () => {
+    expect(UserAgentOverride).toHaveBeenCalledWith({
+      maskLinux: false,
+      locale: acceptLanguage,
+    });
+  });
+
+  it("reports a Linux GPU, not the default Mac one", () => {
+    expect(WebglVendor).toHaveBeenCalledWith(stealthOptions.webgl);
+    expect(stealthOptions.webgl.renderer).toMatch(/Mesa/);
+    expect(stealthOptions.webgl.renderer).not.toMatch(/Iris OpenGL Engine/);
+  });
+});
 
 function fakeBrowser() {
   const kill = jest.fn();

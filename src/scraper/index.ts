@@ -45,6 +45,7 @@ export async function scrapeAccounts(
   onError?: (e: unknown, caller: string) => void | Promise<void>,
   runtime: {
     executablePath?: string;
+    browserProfileDir?: string;
     headless?: boolean;
     requestOtpCode?: OtpRequest;
     signal?: AbortSignal;
@@ -71,6 +72,7 @@ export async function scrapeAccounts(
     runtime.executablePath,
     runtime.signal,
     runtime.headless,
+    runtime.browserProfileDir,
   );
   try {
     runtime.signal?.throwIfAborted();

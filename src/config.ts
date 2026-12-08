@@ -150,6 +150,7 @@ export function getScraperConfig(
       snapshot.options.scraping.additionalTransactionInfo,
     includeRawTransaction: snapshot.options.scraping.includeRawTransaction,
     executablePath: snapshot.options.scraping.puppeteerExecutablePath,
+    browserProfileDir: snapshot.options.scraping.browserProfileDir,
     headless: snapshot.options.scraping.headless,
     domainTracking: snapshot.options.scraping.domainTracking,
     firewallSettings: snapshot.options.security.firewallSettings ?? [],

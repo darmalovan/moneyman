@@ -131,6 +131,8 @@ export const ScrapingOptionsSchema = z.object({
   includeRawTransaction: z.boolean().default(false),
   hiddenDeprecations: z.array(z.string()).default([]),
   puppeteerExecutablePath: z.string().optional(),
+  /** Persistent Chrome profile directory. When set, cookies (e.g. bot-manager trust) survive between runs. */
+  browserProfileDir: z.string().optional(),
   headless: z.boolean().default(true),
   maxParallelScrapers: ScraperConcurrencySchema.default(1),
   domainTracking: z.boolean().default(false),

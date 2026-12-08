@@ -59,6 +59,7 @@ function createScraperSession(): ScraperWorkerApi {
             (error, caller) => callbacks.warning(error, caller),
             {
               executablePath: scraping.executablePath,
+              browserProfileDir: scraping.browserProfileDir,
               headless: scraping.headless,
               signal: abort.signal,
               onTiming: (timing) =>

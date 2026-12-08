@@ -3,7 +3,12 @@ import puppeteer from "puppeteer-extra";
 import StealthPlugin from "puppeteer-extra-plugin-stealth";
 import UserAgentOverride from "puppeteer-extra-plugin-stealth/evasions/user-agent-override/index.js";
 import WebglVendor from "puppeteer-extra-plugin-stealth/evasions/webgl.vendor/index.js";
-import { acceptLanguage, createBrowser, stealthOptions } from "./browser.js";
+import {
+  acceptLanguage,
+  createBrowser,
+  createSecureBrowserContext,
+  stealthOptions,
+} from "./browser.js";
 
 jest.mock("puppeteer-extra", () => ({
   __esModule: true,
@@ -131,5 +136,66 @@ describe("createBrowser", () => {
       "stop",
     );
     expect(kill).toHaveBeenCalledWith("SIGKILL");
+  });
+});
+
+describe("persistent browser profile", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  function browserWithContexts() {
+    const { browser } = fakeBrowser();
+    const makeContext = () => Object.assign(new EventEmitter(), {});
+    const defaultContext = makeContext();
+    return Object.assign(browser, {
+      defaultBrowserContext: jest.fn(() => defaultContext),
+      createBrowserContext: jest.fn(async () => makeContext()),
+      defaultContext,
+    });
+  }
+
+  it("launches with the profile directory as userDataDir", async () => {
+    const browser = browserWithContexts();
+    jest.mocked(puppeteer.launch).mockResolvedValue(browser as never);
+
+    await createBrowser(undefined, undefined, true, "/root/max-profile");
+
+    expect(jest.mocked(puppeteer.launch).mock.calls[0][0]).toMatchObject({
+      userDataDir: "/root/max-profile",
+    });
+  });
+
+  it("shares the default context, set up once, when a profile is used", async () => {
+    const browser = browserWithContexts();
+    jest.mocked(puppeteer.launch).mockResolvedValue(browser as never);
+    const initDomainTracking = jest.fn(async () => {});
+
+    const launched = await createBrowser(undefined, undefined, true, "/p");
+    const first = await createSecureBrowserContext(
+      launched,
+      "max" as never,
+      initDomainTracking,
+    );
+    const second = await createSecureBrowserContext(
+      launched,
+      "max" as never,
+      initDomainTracking,
+    );
+
+    expect(first).toBe(browser.defaultContext);
+    expect(second).toBe(browser.defaultContext);
+    expect(browser.createBrowserContext).not.toHaveBeenCalled();
+    expect(browser.defaultContext.listenerCount("targetcreated")).toBe(1);
+  });
+
+  it("uses a fresh incognito context per account without a profile", async () => {
+    const browser = browserWithContexts();
+    jest.mocked(puppeteer.launch).mockResolvedValue(browser as never);
+
+    const launched = await createBrowser();
+    await createSecureBrowserContext(launched, "max" as never, jest.fn());
+    await createSecureBrowserContext(launched, "max" as never, jest.fn());
+
+    expect(browser.createBrowserContext).toHaveBeenCalledTimes(2);
+    expect(browser.defaultBrowserContext).not.toHaveBeenCalled();
   });
 });

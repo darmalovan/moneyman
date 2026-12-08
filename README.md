@@ -206,6 +206,13 @@ options: {
      */
     puppeteerExecutablePath?: string;
     /**
+    /**
+     * A persistent Chrome profile directory. When set, all accounts share the
+     * profile's default browser context, so cookies (such as a bank's
+     * bot-manager trust cookies) survive between runs. Unset by default: each
+     * account gets a fresh incognito context.
+     */
+    browserProfileDir?: string;
      * Run without a browser window. Set false to enter bank SMS codes manually.
      * @default true
      */

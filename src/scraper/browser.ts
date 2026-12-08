@@ -53,6 +53,7 @@ export async function createBrowser(
   executablePath?: string,
   signal?: AbortSignal,
   headless = true,
+  userDataDir?: string,
 ): Promise<Browser> {
   // `signal` is deliberately not passed to puppeteer: puppeteer-extra
   // deep-merges the launch options, turning the AbortSignal into a plain
@@ -62,6 +63,7 @@ export async function createBrowser(
     headless,
     args: browserArgs,
     executablePath: executablePath || undefined,
+    userDataDir: userDataDir || undefined,
     // Hide the "Chrome is being controlled by automated software" marker.
     ignoreDefaultArgs: ["--enable-automation"],
   } satisfies LaunchOptions;
@@ -69,6 +71,7 @@ export async function createBrowser(
   logger("Creating browser", options);
   signal?.throwIfAborted();
   const browser = await puppeteer.launch(options);
+  if (userDataDir) browserProfiles.add(browser);
   if (signal) {
     const onAbort = () => browser.process()?.kill("SIGKILL");
     if (signal.aborted) {
@@ -88,11 +91,24 @@ export async function createSecureBrowserContext(
   companyId: CompanyTypes,
   initDomainTracking: DomainTracker["initDomainTracking"],
 ): Promise<BrowserContext> {
-  const context = await browser.createBrowserContext();
+  // With a persistent profile (userDataDir), only the default context keeps
+  // its cookies on disk; a new context would be incognito and start fresh.
+  const persistent = browserProfiles.has(browser);
+  const context = persistent
+    ? browser.defaultBrowserContext()
+    : await browser.createBrowserContext();
   await initDomainTracking(context, companyId);
-  await initCloudflareSkipping(context);
+  if (!preparedContexts.has(context)) {
+    preparedContexts.add(context);
+    await initCloudflareSkipping(context);
+  }
   return context;
 }
+
+/** Browsers launched with a persistent profile. */
+const browserProfiles = new WeakSet<Browser>();
+/** Contexts already set up, so a shared default context isn't set up twice. */
+const preparedContexts = new WeakSet<BrowserContext>();
 
 async function initCloudflareSkipping(browserContext: BrowserContext) {
   const activeContext = loggerContextStore.getStore();

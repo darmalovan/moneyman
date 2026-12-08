@@ -256,6 +256,7 @@ describe("scraper runtime browser lifecycle", () => {
       undefined,
       {
         executablePath: "browser",
+        browserProfileDir: "/profile",
         headless: false,
         requestOtpCode,
       },
@@ -267,7 +268,12 @@ describe("scraper runtime browser lifecycle", () => {
         result: { success: true, accounts: [] },
       },
     ]);
-    expect(createBrowser).toHaveBeenCalledWith("browser", undefined, false);
+    expect(createBrowser).toHaveBeenCalledWith(
+      "browser",
+      undefined,
+      false,
+      "/profile",
+    );
     expect(getAccountTransactions).toHaveBeenCalledWith(
       config.accounts[0],
       expect.objectContaining({
@@ -335,6 +341,7 @@ describe("scraper runtime browser lifecycle", () => {
     expect(createBrowser).toHaveBeenCalledWith(
       undefined,
       abort.signal,
+      undefined,
       undefined,
     );
     expect(browser[Symbol.asyncDispose]).toHaveBeenCalledTimes(1);

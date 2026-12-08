@@ -12,6 +12,11 @@ on:
         type: boolean
         required: false
         default: false
+      debug:
+        description: "DEBUG value for the run (e.g. 'moneyman:*'). Empty = off"
+        type: string
+        required: false
+        default: ""
   schedule:
     # In Israel: [12:05, 00:05] or [13:05, 01:05] on DST
     - cron: "5 10,22 * * *"
@@ -31,9 +36,36 @@ jobs:
       - name: Pull container image
         run: docker pull ${{ steps.set-container-image.outputs.image }}
 
+      # Max (Radware) blocks GitHub/Azure IPs. When the TS_EXIT_NODE variable is set,
+      # route the runner's traffic through the home Tailscale exit node.
+      - name: Record runner IP
+        if: vars.TS_EXIT_NODE != ''
+        id: ip-before
+        run: echo "ip=$(curl -s --max-time 15 https://ifconfig.me)" >> $GITHUB_OUTPUT
+
+      - name: Connect to Tailscale (home exit node)
+        if: vars.TS_EXIT_NODE != ''
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          args: --exit-node=${{ vars.TS_EXIT_NODE }} --exit-node-allow-lan-access
+
+      - name: Verify traffic goes out through the exit node
+        if: vars.TS_EXIT_NODE != ''
+        run: |
+          after=$(curl -s --max-time 15 https://ifconfig.me)
+          echo "Runner IP: ${{ steps.ip-before.outputs.ip }} -> egress IP: $after"
+          if [ -z "$after" ] || [ "$after" = "${{ steps.ip-before.outputs.ip }}" ]; then
+            echo "::error::Egress IP did not change; not scraping from the runner's own IP"
+            exit 1
+          fi
+
       - name: Run scraper
         run: >
           docker run --rm
+          --network host
           -e MONEYMAN_CONFIG
           -e DEBUG
           -e DAYS_BACK
@@ -70,7 +102,7 @@ jobs:
           ${{ steps.set-container-image.outputs.image }}
         env:
           MONEYMAN_CONFIG: ${{ secrets.MONEYMAN_CONFIG }}
-          DEBUG: ""
+          DEBUG: ${{ github.event.inputs.debug || '' }}
           TZ: "Asia/Jerusalem"
           ACCOUNTS_JSON: ${{ secrets.ACCOUNTS_JSON }}
           TELEGRAM_API_KEY: ${{ secrets.TELEGRAM_API_KEY }}

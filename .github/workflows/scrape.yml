@@ -24,6 +24,10 @@ env:
 jobs:
   scrape:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      id-token: write # Tailscale workload identity federation
     steps:
       - id: normalize-repository-name
         run: echo "repository=$(echo ${{ github.repository }} | tr '[:upper:]' '[:lower:]')" >> $GITHUB_OUTPUT
@@ -79,10 +83,12 @@ jobs:
 
       - name: Connect to Tailscale (home exit node)
         if: vars.TS_EXIT_NODE != ''
-        uses: tailscale/github-action@v3
+        # Workload identity federation (OIDC): no stored secret. The Tailscale
+        # credential only trusts repo:darmalovan/moneyman:ref:refs/heads/main.
+        uses: tailscale/github-action@v4
         with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
+          audience: ${{ vars.TS_OIDC_AUDIENCE }}
           tags: tag:ci
           args: --exit-node=${{ vars.TS_EXIT_NODE }} --exit-node-allow-lan-access
 

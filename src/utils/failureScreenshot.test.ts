@@ -60,6 +60,32 @@ describe("failure screenshots", () => {
     expect(fs.existsSync(tempFolder)).toBe(false);
   });
 
+  it("copies screenshots to MONEYMAN_SCREENSHOTS_DIR before removing them", async () => {
+    const exportDir = path.join(root, "export");
+    process.env.MONEYMAN_SCREENSHOTS_DIR = exportDir;
+    try {
+      const file = getFailureScreenShotPath("max · cards");
+      fs.writeFileSync(file, "png-bytes");
+
+      await sendFailureScreenShots(jest.fn(async () => {}));
+
+      const exported = path.join(exportDir, path.relative(tempFolder, file));
+      expect(fs.readFileSync(exported, "utf8")).toBe("png-bytes");
+      expect(fs.existsSync(tempFolder)).toBe(false);
+    } finally {
+      delete process.env.MONEYMAN_SCREENSHOTS_DIR;
+    }
+  });
+
+  it("does not export screenshots when MONEYMAN_SCREENSHOTS_DIR is unset", async () => {
+    const exportDir = path.join(root, "export-unset");
+    fs.writeFileSync(getFailureScreenShotPath("max"), "");
+
+    await sendFailureScreenShots(jest.fn(async () => {}));
+
+    expect(fs.existsSync(exportDir)).toBe(false);
+  });
+
   it("keeps an unsafe label inside the screenshot folder", async () => {
     const file = getFailureScreenShotPath("hapoalim · ../../etc");
     const accountDir = path.dirname(path.dirname(file));

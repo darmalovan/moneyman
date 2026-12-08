@@ -17,6 +17,7 @@ jest.mock("puppeteer-extra", () => ({
 jest.mock("puppeteer-extra-plugin-stealth", () => {
   const enabledEvasions = new Set([
     "navigator.webdriver",
+    "navigator.languages",
     "user-agent-override",
     "webgl.vendor",
   ]);
@@ -197,5 +198,51 @@ describe("persistent browser profile", () => {
 
     expect(browser.createBrowserContext).toHaveBeenCalledTimes(2);
     expect(browser.defaultBrowserContext).not.toHaveBeenCalled();
+  });
+});
+
+describe("browser fingerprint launch settings", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it("uses a desktop-sized window and screen instead of the headless 800x600", async () => {
+    jest
+      .mocked(puppeteer.launch)
+      .mockResolvedValue(fakeBrowser().browser as never);
+
+    await createBrowser();
+
+    const options = jest.mocked(puppeteer.launch).mock.calls[0][0];
+    expect(options).toMatchObject({ defaultViewport: null });
+    expect(options?.args).toEqual(
+      expect.arrayContaining([
+        "--window-size=1920,1080",
+        "--screen-info={1920x1080}",
+      ]),
+    );
+  });
+
+  it("sets languages natively, matching the user agent override's locale", async () => {
+    jest
+      .mocked(puppeteer.launch)
+      .mockResolvedValue(fakeBrowser().browser as never);
+
+    await createBrowser();
+
+    const { args } = jest.mocked(puppeteer.launch).mock.calls[0][0] ?? {};
+    expect(args).toEqual(
+      expect.arrayContaining([
+        "--lang=en-US",
+        `--accept-lang=${acceptLanguage}`,
+      ]),
+    );
+    // Chrome adds q-values itself; a list with q-values gets them doubled.
+    expect(acceptLanguage).not.toMatch(/;q=/);
+  });
+
+  it("leaves languages to Chrome instead of the stealth languages evasion", () => {
+    const stealth = registeredPlugins[0] as unknown as {
+      enabledEvasions: Set<string>;
+    };
+    expect(stealth.enabledEvasions.has("navigator.languages")).toBe(false);
   });
 });

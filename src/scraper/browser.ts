@@ -18,7 +18,8 @@ import StealthPlugin from "puppeteer-extra-plugin-stealth";
 import UserAgentOverride from "puppeteer-extra-plugin-stealth/evasions/user-agent-override/index.js";
 import WebglVendor from "puppeteer-extra-plugin-stealth/evasions/webgl.vendor/index.js";
 
-export const acceptLanguage = "en-US,en;q=0.9,he;q=0.8";
+/** Plain language list: Chrome adds the q-values to Accept-Language itself. */
+export const acceptLanguage = "en-US,en,he";
 
 /**
  * Present one consistent Linux desktop identity. By default the stealth
@@ -37,6 +38,8 @@ export const stealthOptions = {
 const stealth = StealthPlugin();
 stealth.enabledEvasions.delete("user-agent-override");
 stealth.enabledEvasions.delete("webgl.vendor");
+// Languages come from --lang/--accept-lang; this evasion would drop "he".
+stealth.enabledEvasions.delete("navigator.languages");
 puppeteer.use(stealth);
 puppeteer.use(UserAgentOverride(stealthOptions.userAgent));
 puppeteer.use(WebglVendor(stealthOptions.webgl));
@@ -46,6 +49,14 @@ export const browserArgs = [
   "--no-sandbox",
   // Reduce easy automation fingerprints used by anti-bot providers.
   "--disable-blink-features=AutomationControlled",
+  // A typical desktop size instead of the 800x600 headless default.
+  "--window-size=1920,1080",
+  // Headless reports an 800x600 screen unless told otherwise.
+  "--screen-info={1920x1080}",
+  // Set the languages natively (navigator.languages and Accept-Language),
+  // instead of overriding navigator properties from page scripts.
+  "--lang=en-US",
+  `--accept-lang=${acceptLanguage}`,
 ];
 const logger = createLogger("browser");
 
@@ -64,6 +75,8 @@ export async function createBrowser(
     args: browserArgs,
     executablePath: executablePath || undefined,
     userDataDir: userDataDir || undefined,
+    // Use the real window size rather than emulating an 800x600 viewport.
+    defaultViewport: null,
     // Hide the "Chrome is being controlled by automated software" marker.
     ignoreDefaultArgs: ["--enable-automation"],
   } satisfies LaunchOptions;
@@ -128,19 +141,9 @@ async function initCloudflareSkipping(browserContext: BrowserContext) {
         // is set by the stealth plugin's UserAgentOverride. Calling
         // page.setUserAgent here would reset its platform values, and
         // evaluating on the page races with the scraper's first navigation.
-        await page.setExtraHTTPHeaders({ "accept-language": acceptLanguage });
-        await page.evaluateOnNewDocument(() => {
-          // Apply lightweight stealth patches before page scripts run.
-          Object.defineProperty(navigator, "webdriver", {
-            get: () => undefined,
-          });
-          Object.defineProperty(navigator, "language", {
-            get: () => "en-US",
-          });
-          Object.defineProperty(navigator, "languages", {
-            get: () => ["en-US", "en", "he"],
-          });
-        });
+        // No navigator overrides here: defining properties on the navigator
+        // object itself is an easy automation tell. The stealth plugin and
+        // the --lang/--accept-lang flags cover webdriver and languages.
 
         page.on(
           "framenavigated",

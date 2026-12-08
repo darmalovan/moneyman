@@ -1,10 +1,11 @@
 import type { CompanyTypes } from "israeli-bank-scrapers";
-import puppeteer, {
+import puppeteer from "puppeteer-extra";
+import {
   TargetType,
   type Browser,
   type BrowserContext,
   type LaunchOptions,
-} from "puppeteer-extra";
+} from "puppeteer";
 import { createLogger } from "../utils/logger.js";
 import {
   runInLoggerContext,
@@ -14,7 +15,7 @@ import type { DomainTracker } from "../security/domains.js";
 import { solveTurnstile } from "./cloudflareSolver.js";
 
 // add stealth plugin and use defaults (all evasion techniques)
-import StealthPlugin from 'puppeteer-extra-plugin-stealth';
+import StealthPlugin from "puppeteer-extra-plugin-stealth";
 puppeteer.use(StealthPlugin());
 
 export const browserArgs = [

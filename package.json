@@ -63,7 +63,7 @@
     "puppeteer-extra": "^3.3.6",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
     "sanitize-filename": "^1.6.5",
-    "sharp": "^0.35.5",
+    "sharp": "^0.35.6",
     "telegraf": "^4.16.3",
     "valtio": "^2.3.2",
     "varlock": "1.25.0",

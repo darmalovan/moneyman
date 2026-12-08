@@ -24,6 +24,10 @@ env:
 jobs:
   scrape:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      id-token: write # Tailscale workload identity federation
     steps:
       - id: normalize-repository-name
         run: echo "repository=$(echo ${{ github.repository }} | tr '[:upper:]' '[:lower:]')" >> $GITHUB_OUTPUT
@@ -70,9 +74,38 @@ jobs:
       - name: Pull container image
         run: docker pull ${{ steps.set-container-image.outputs.image }}
 
+      # Max (Radware) blocks GitHub/Azure IPs. When the TS_EXIT_NODE variable is set,
+      # route the runner's traffic through the home Tailscale exit node.
+      - name: Record runner IP
+        if: vars.TS_EXIT_NODE != ''
+        id: ip-before
+        run: echo "ip=$(curl -s --max-time 15 https://ifconfig.me)" >> $GITHUB_OUTPUT
+
+      - name: Connect to Tailscale (home exit node)
+        if: vars.TS_EXIT_NODE != ''
+        # Workload identity federation (OIDC): no stored secret. The Tailscale
+        # credential only trusts repo:darmalovan/moneyman:ref:refs/heads/main.
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
+          audience: ${{ vars.TS_OIDC_AUDIENCE }}
+          tags: tag:ci
+          args: --exit-node=${{ vars.TS_EXIT_NODE }} --exit-node-allow-lan-access
+
+      - name: Verify traffic goes out through the exit node
+        if: vars.TS_EXIT_NODE != ''
+        run: |
+          after=$(curl -s --max-time 15 https://ifconfig.me)
+          echo "Runner IP: ${{ steps.ip-before.outputs.ip }} -> egress IP: $after"
+          if [ -z "$after" ] || [ "$after" = "${{ steps.ip-before.outputs.ip }}" ]; then
+            echo "::error::Egress IP did not change; not scraping from the runner's own IP"
+            exit 1
+          fi
+
       - name: Run scraper
         run: >
           docker run --rm
+          --network host
           -e MONEYMAN_CONFIG
           -e MONEYMAN_CONFIG_SECRET
           -e DEBUG

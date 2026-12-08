@@ -31,17 +31,33 @@ export async function createBrowser(
   signal?: AbortSignal,
   headless = true,
 ): Promise<Browser> {
+  // `signal` is deliberately not passed to puppeteer: puppeteer-extra
+  // deep-merges the launch options, turning the AbortSignal into a plain
+  // object that crashes puppeteer's launcher. We handle the abort ourselves,
+  // matching puppeteer's behaviour of killing the browser process.
   const options = {
     headless,
     args: browserArgs,
     executablePath: executablePath || undefined,
-    signal,
     // Hide the "Chrome is being controlled by automated software" marker.
     ignoreDefaultArgs: ["--enable-automation"],
   } satisfies LaunchOptions;
 
   logger("Creating browser", options);
-  return puppeteer.launch(options);
+  signal?.throwIfAborted();
+  const browser = await puppeteer.launch(options);
+  if (signal) {
+    const onAbort = () => browser.process()?.kill("SIGKILL");
+    if (signal.aborted) {
+      onAbort();
+      signal.throwIfAborted();
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    browser.once("disconnected", () =>
+      signal.removeEventListener("abort", onAbort),
+    );
+  }
+  return browser;
 }
 
 export async function createSecureBrowserContext(

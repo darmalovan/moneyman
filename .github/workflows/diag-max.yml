@@ -1,0 +1,45 @@
+# Temporary: one-off diagnostic for the Max scrape failure. Remove after use.
+name: Diag Max homepage
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: docker pull ghcr.io/darmalovan/moneyman:latest
+      - name: Record runner IP
+        id: before
+        run: echo "ip=$(curl -s --max-time 15 https://ifconfig.me)" >> $GITHUB_OUTPUT
+      - name: Connect to Tailscale (home exit node)
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
+          audience: ${{ vars.TS_OIDC_AUDIENCE }}
+          tags: tag:ci
+          args: --exit-node=${{ vars.TS_EXIT_NODE }} --exit-node-allow-lan-access
+      - name: Check egress changed (IPs not printed)
+        run: |
+          after=$(curl -s --max-time 15 https://ifconfig.me)
+          if [ -z "$after" ] || [ "$after" = "${{ steps.before.outputs.ip }}" ]; then echo "::error::egress unchanged"; exit 1; fi
+          echo "egress via exit node: ok"
+      - name: Load Max homepage
+        run: >
+          docker run --rm --network host
+          -e MONEYMAN_CONFIG -e MONEYMAN_CONFIG_SECRET -e TZ
+          -e MONEYMAN_UNSAFE_STDOUT=true
+          -v "$PWD/.github/diag/max-home.mjs:/app/max-home.mjs:ro"
+          ghcr.io/darmalovan/moneyman:latest node max-home.mjs
+        env:
+          MONEYMAN_CONFIG: ${{ secrets.MONEYMAN_CONFIG }}
+          MONEYMAN_CONFIG_SECRET: ${{ secrets.MONEYMAN_CONFIG_SECRET }}
+          TZ: Asia/Jerusalem
